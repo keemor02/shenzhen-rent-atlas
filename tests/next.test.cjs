@@ -506,4 +506,41 @@ test('V2.0 Plan A+C runtime: semantic zoom watercolor inner rim at close zoom an
   assert.match(mobSvg.innerHTML, /data-rim-tier="2"/, 'Mobile 390x844 close zoom on 留仙洞 must switch to rim tier 2 via camZoom');
   assert.match(mobSvg.innerHTML, /class="plate-rim" clip-path="url\(#pc-p-liuxian\)"/, 'Mobile close zoom must render clipped inner watercolor rim');
   assert.equal(mobVpHit?.row?.plate?.id, 'p-liuxian', 'Mobile close zoom centered on 留仙洞 must resolve p-liuxian in viewportCenterPlate');
+
+  // 4. Optional launcher Style D liveTiles mode: makes SVG backdrop transparent at close zoom, stays opaque offline
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 0, liveTiles: false });
+  assert.match(fakeSvg.innerHTML, /data-live-tiles="0"/, 'Offline render must keep liveTiles disabled');
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 0, liveTiles: true });
+  assert.match(fakeSvg.innerHTML, /data-live-tiles="1"/, 'Launcher Style D close zoom must enable liveTiles transparency');
+  assert.match(fakeSvg.innerHTML, /<rect width="100%" height="100%" fill="#ebe0c5" fill-opacity="0"/, 'Style D close zoom must let warm-parchment tiles shine through SVG backdrop');
+});
+
+test('Feature 2A+2B: honest community-vs-village housingGap across all 117 plates and strict offline CSP for Style D', () => {
+  const html = read('index.html');
+  assert.match(html, /img-src data:;/, 'Standalone index.html must preserve strict offline CSP img-src data:;');
+  assert.match(html, /id="nx-tile-layer"/, 'Template must contain Style D tile layer container behind SVG');
+  assert.match(html, /nx-gap-card/, 'UI must include community-vs-village rent contrast card');
+  assert.match(html, /data-gap-room/, 'Corridor housingGap card must support room-scale toggle');
+
+  const corridorPlates = atlas.plates.filter(p => p.housingGap?.grain === 'corridor');
+  const districtPlates = atlas.plates.filter(p => p.housingGap?.grain === 'district');
+  assert.equal(corridorPlates.length + districtPlates.length, atlas.plates.length, 'Every plate must carry an honest housingGap entry');
+  assert.ok(corridorPlates.length >= 25, `Expected >=25 hot corridor plates with community-vs-village bands, got ${corridorPlates.length}`);
+
+  const lx = atlas.plates.find(p => p.id === 'p-liuxian');
+  assert.equal(lx.housingGap.grain, 'corridor');
+  assert.ok(lx.housingGap.rooms['1'].some(r => r.type === 'village') && lx.housingGap.rooms['1'].some(r => r.type === 'modernEstate'), '留仙洞 must compare 城中村 vs 电梯小区');
+  const fs = atlas.plates.find(p => p.id === 'p-fanshen');
+  assert.equal(fs.housingGap.grain, 'corridor', '翻身 must inherit 新安 corridor housingGap bands');
+  const bj = atlas.plates.find(p => p.id === 'p-bujicenter');
+  assert.equal(bj.housingGap.grain, 'district', '布吉中心 must fall back honestly to district grain');
+  assert.equal(bj.housingGap.districtRef.villageRange, null, '龙岗区 missing current village range must remain null (never fabricated)');
+  assert.ok(Array.isArray(bj.housingGap.districtRef.refs2022), '龙岗区 fallback must preserve 2022 official housing bureau baseline');
+
+  // Verify built index.html sanitized housingGap JSON contains zero commercial platform names
+  const m = html.match(/<script[^>]*\bid="atlas-v3-data"[^>]*>([\s\S]*?)<\/script>/);
+  assert.ok(m, 'Missing embedded atlas-v3-data');
+  const embedded = JSON.parse(m[1]);
+  const gapBlob = JSON.stringify(embedded.plates.map(p => p.housingGap));
+  assert.doesNotMatch(gapBlob, /安居客|58同城|房天下|贝壳|链家|自如|乐有家|58\.com|anjuke\.com/, 'Sanitized housingGap must never leak commercial platform names or URLs');
 });

@@ -163,7 +163,84 @@
     const clipRings = new Map((atlas.streetClips || []).map(c => [c.id, parseRings(c.p)]));
     let viewportHook = null;
 
-    // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层，同时实时更新方案 C 视野中心胶囊
+    // 可选联网模式「样式 D」暖纸街景底图（仅本机 launcher.py 且用户开启时生效；离线单文件始终隐藏）
+    const tileHost = typeof document !== 'undefined' ? document.getElementById('nx-tile-layer') : null;
+    let tileCanvas = null;
+    let tileBase = null;
+    const tileImgs = new Map();
+    const westMerc = merc(west[3][1]);
+    const worldToLonMerc = (wx, wy) => [
+      west[3][0] + (wx - west[1]) / lonScale,
+      westMerc - (wy - west[2]) * RAD / lonScale,
+    ];
+    function syncTileLayer(view, rimTier, active) {
+      if (!tileHost) return;
+      if (!active || !view || rimTier <= 0) {
+        tileHost.hidden = true;
+        tileHost.classList.remove('is-mid', 'is-close');
+        tileBase = null;
+        return;
+      }
+      if (!tileCanvas) {
+        tileCanvas = document.createElement('div');
+        tileCanvas.className = 'nx-tile-canvas';
+        tileHost.appendChild(tileCanvas);
+      }
+      tileHost.hidden = false;
+      tileHost.classList.toggle('is-mid', rimTier === 1);
+      tileHost.classList.toggle('is-close', rimTier >= 2);
+      tileBase = { k: view.k, tx: view.tx, ty: view.ty };
+      tileCanvas.style.transform = 'matrix(1,0,0,1,0,0)';
+
+      const z = Math.max(10, Math.min(17, Math.round(Math.log2((360 * lonScale * view.k) / 256))));
+      const n = Math.pow(2, z);
+      const tileWorld = (360 / n) * lonScale;
+      const sizePx = tileWorld * view.k;
+      const [lonMin, mercMax] = worldToLonMerc((-view.tx) / view.k, (-view.ty) / view.k);
+      const [lonMax, mercMin] = worldToLonMerc((view.w - view.tx) / view.k, (view.h - view.ty) / view.k);
+      const x0 = Math.max(0, Math.floor(((lonMin + 180) / 360) * n) - 1);
+      const x1 = Math.min(n - 1, Math.floor(((lonMax + 180) / 360) * n) + 1);
+      const y0 = Math.max(0, Math.floor(((1 - mercMax / Math.PI) / 2) * n) - 1);
+      const y1 = Math.min(n - 1, Math.floor(((1 - mercMin / Math.PI) / 2) * n) + 1);
+
+      const keep = new Set();
+      for (let txIdx = x0; txIdx <= x1; txIdx++) {
+        const lonW = (txIdx / n) * 360 - 180;
+        const wx0 = west[1] + (lonW - west[3][0]) * lonScale;
+        const leftPx = wx0 * view.k + view.tx;
+        for (let tyIdx = y0; tyIdx <= y1; tyIdx++) {
+          const mercN = Math.PI * (1 - (2 * tyIdx) / n);
+          const wy0 = west[2] - (mercN - westMerc) * lonScale / RAD;
+          const topPx = wy0 * view.k + view.ty;
+          const tKey = `${z}/${txIdx}/${tyIdx}`;
+          keep.add(tKey);
+          let img = tileImgs.get(tKey);
+          if (!img) {
+            img = document.createElement('img');
+            img.className = 'nx-tile-img';
+            img.alt = '';
+            img.decoding = 'async';
+            img.draggable = false;
+            img.src = `/api/tile/${z}/${txIdx}/${tyIdx}.png`;
+            img.onerror = () => { img.style.visibility = 'hidden'; };
+            tileImgs.set(tKey, img);
+            tileCanvas.appendChild(img);
+          }
+          img.style.left = `${leftPx.toFixed(1)}px`;
+          img.style.top = `${topPx.toFixed(1)}px`;
+          img.style.width = `${(sizePx + 0.6).toFixed(1)}px`;
+          img.style.height = `${(sizePx + 0.6).toFixed(1)}px`;
+        }
+      }
+      for (const [tKey, img] of tileImgs.entries()) {
+        if (!keep.has(tKey)) {
+          img.remove();
+          tileImgs.delete(tKey);
+        }
+      }
+    }
+
+    // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层，同时实时更新方案 C 视野中心胶囊与样式 D 街景底图
     function fastTransform(view) {
       if (typeof svg.querySelector !== 'function') return false;
       const geo = svg.querySelector('.v3-geo');
@@ -175,6 +252,11 @@
         const rk = view.k / baseK;
         const dx = view.tx - btx * rk, dy = view.ty - bty * rk;
         ov.setAttribute('transform', `matrix(${rk.toFixed(5)} 0 0 ${rk.toFixed(5)} ${dx.toFixed(2)} ${dy.toFixed(2)})`);
+      }
+      if (tileCanvas && tileBase && tileHost && !tileHost.hidden) {
+        const trk = view.k / tileBase.k;
+        const tdx = view.tx - tileBase.tx * trk, tdy = view.ty - tileBase.ty * trk;
+        tileCanvas.style.transform = `matrix(${trk.toFixed(5)},0,0,${trk.toFixed(5)},${tdx.toFixed(2)},${tdy.toFixed(2)})`;
       }
       if (lastPayload && typeof viewportHook === 'function') viewportHook(viewportCenterPlate(lastPayload, view));
       return true;
@@ -848,7 +930,7 @@
       svg.innerHTML = parts.join('');
     }
 
-    function renderGeo(state, evalResult, M, leftInset = 0, selectedStation = '', topInset = 0, bottomInset = 0) {
+    function renderGeo(state, evalResult, M, leftInset = 0, selectedStation = '', topInset = 0, bottomInset = 0, liveTiles = false) {
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
       const isCompact = w < 900;
       const camZoom = camera.snapshot().zoom || 1;
@@ -882,13 +964,15 @@
       // 方案 A 语义缩放分阶（按分辨率无关的 camZoom 切换，桌面端与手机端体验完全一致）：
       // 远景海拉鲁满铺(0) -> 中景过渡退色(1, >=2.0x) -> 近景中心清透+彩铅水彩内晕疆界(2, >=3.2x)
       const zoomRimTier = camZoom >= 3.2 ? 2 : (camZoom >= 2.0 ? 1 : 0);
+      const tilesActive = Boolean(liveTiles) && zoomRimTier > 0;
+      syncTileLayer(view, zoomRimTier, Boolean(liveTiles));
 
       // 静动分层：平移缩放停稳若底图数据/选中态/语义缩放分阶未变，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
       const geoKey = [
         M.bg, effFill, state.housingTrack, state.affFilter, state.trendKind,
         state.sqm, state.budget, state.profile, focusedPlateId, state.selectedLandmarkId,
         mf.terrain !== false, L.commute, showPremiumOverlays, metroAlpha, (state.usedHubs || []).join(','),
-        activeNoiseKey, state.selectedNoiseId || '', lineFocus, zoomRimTier, isCompact ? 'm' : 'd',
+        activeNoiseKey, state.selectedNoiseId || '', lineFocus, zoomRimTier, isCompact ? 'm' : 'd', tilesActive ? 't' : '',
       ].join('|');
       const existingGeo = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
       const existingOv = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
@@ -902,8 +986,10 @@
         const plateClipsMarkup = zoomRimTier > 0
           ? atlas.plates.map(p => `<clipPath id="pc-${esc(p.id)}"><path d="${p.p}"/></clipPath>`).join('')
           : '';
+        const bgOpAttr = tilesActive ? ' fill-opacity="0"' : '';
+        const distOpAttr = tilesActive ? ` fill-opacity="${zoomRimTier === 2 ? '0.06' : '0.32'}"` : '';
         const parts = [
-          `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
+          `<rect width="100%" height="100%" fill="${M.bg}"${bgOpAttr} pointer-events="none"/>`,
           `<defs>` +
             `<marker id="nx-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#a66b08"/></marker>` +
             `<pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(0.5)"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern>` +
@@ -911,11 +997,11 @@
             `<pattern id="nx-mtn" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="scale(${(1 / k).toFixed(4)})"><circle cx="1.5" cy="1.5" r="0.85" fill="${M.mountainHatch}"/><circle cx="4.5" cy="4.5" r="0.85" fill="${M.mountainHatch}"/></pattern>` +
             clipsMarkup + plateClipsMarkup +
           `</defs>`,
-          `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-rim-tier="${zoomRimTier}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
+          `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-rim-tier="${zoomRimTier}" data-live-tiles="${tilesActive ? '1' : '0'}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
         ];
 
         for (const d of atlas.districts) {
-          parts.push(`<path d="${d.p}" fill="${M.districtFill}" stroke="${M.districtStroke}" stroke-width="0.9" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
+          parts.push(`<path d="${d.p}" fill="${M.districtFill}"${distOpAttr} stroke="${M.districtStroke}" stroke-width="0.9" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
         }
 
         const byClip = new Map(), unclipped = [];
@@ -989,7 +1075,8 @@
           if (parentD) parts.push(`<path d="${parentD}" fill="none" stroke="${M.clipOuterStroke}" stroke-width="1" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
         }
 
-        if (mf.terrain !== false) {
+        // 样式 D 近景开启真实街景底图时隐藏示意山体/水库椭圆，避免与真实地形水系重影
+        if (mf.terrain !== false && !(tilesActive && zoomRimTier === 2)) {
           for (const m of atlas.terrain.mountains) {
             parts.push(`<path class="terrain-mtn" d="${m.p}" fill="url(#nx-mtn)" stroke="${M.mountainStroke}" stroke-width="0.9" stroke-dasharray="3 2.4" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
           }
@@ -1427,7 +1514,7 @@
       const terrainLabels = [];
       const terFs = +(10.2 * uiScale).toFixed(1);
       const terH = Math.ceil(terFs * 1.4);
-      if (mf.terrain !== false) {
+      if (mf.terrain !== false && !(tilesActive && zoomRimTier === 2)) {
         for (const m of atlas.terrain.mountains) {
           if (k < m.minZoom) continue;
           const [mx, my] = pt(m.xy);
@@ -1625,11 +1712,11 @@
 
     function render(payload) {
       lastPayload = payload;
-      const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0, selectedStation = '' } = payload;
+      const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0, selectedStation = '', liveTiles = false } = payload;
       const M = (payload.theme || global.NEXT_THEME).map;
-      if (state.macroOpen) renderMacro(state, M);
-      else if (state.layers?.commute && state.layout === 'radial' && evalResult.dest1) renderRadial(state, evalResult, M, leftInset);
-      else renderGeo(state, evalResult, M, leftInset, selectedStation, topInset, bottomInset);
+      if (state.macroOpen) { syncTileLayer(null, 0, false); renderMacro(state, M); }
+      else if (state.layers?.commute && state.layout === 'radial' && evalResult.dest1) { syncTileLayer(null, 0, false); renderRadial(state, evalResult, M, leftInset); }
+      else renderGeo(state, evalResult, M, leftInset, selectedStation, topInset, bottomInset, liveTiles);
       if (typeof viewportHook === 'function') viewportHook(viewportCenterPlate(payload));
       return legendMarkup(state, evalResult, M);
     }

@@ -47,6 +47,19 @@ function sanitizeConsumerAtlas(parsed) {
   if (Array.isArray(parsed.plates)) {
     for (const pl of parsed.plates) {
       delete pl.multiSourceRents;
+      if (pl.housingGap && typeof pl.housingGap === 'object') {
+        if (typeof pl.housingGap.scope === 'string') {
+          pl.housingGap.scope = pl.housingGap.scope.replace(COMMERCIAL_NAME_RE, '片区统计');
+        }
+        if (pl.housingGap.rooms && typeof pl.housingGap.rooms === 'object') {
+          for (const rows of Object.values(pl.housingGap.rooms)) {
+            if (!Array.isArray(rows)) continue;
+            for (const r of rows) {
+              if (typeof r.basis === 'string') r.basis = r.basis.replace(COMMERCIAL_NAME_RE, '片区统计');
+            }
+          }
+        }
+      }
       if (pl.trend && typeof pl.trend === 'object') {
         for (const t of Object.values(pl.trend)) {
           if (t && typeof t === 'object') delete t.url;

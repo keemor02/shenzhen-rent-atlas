@@ -781,6 +781,13 @@ for (const w of workplaceSpec.items || []) {
 }
 
 const REAL_ESTATE_KINDS = new Set(['住宅小区', '城中村', '实采项目', '官方保租房']);
+const GAP_TYPE_ORDER = ['village', 'oldEstate', 'modernEstate'];
+const bandByPlateId = new Map();
+for (const band of corridor.corridorBands || []) {
+  for (const pid of (corridor.plateMap?.[band.key] || [])) {
+    if (!bandByPlateId.has(pid)) bandByPlateId.set(pid, band);
+  }
+}
 
 for (const pl of plates) {
   const members = places.filter(p => p.plateId === pl.id);
@@ -893,6 +900,53 @@ for (const pl of plates) {
   pl.allMemberIds = members.map(p => p.id);
   pl.eventIds = plateEvents;
   pl.policyIds = platePolicies;
+  // 小区房 vs 城中村分形态租金参考（走廊级统计参考带优先，其余片区显式标明区级统计口径，绝不编造缺失值）
+  const distRef = {
+    district: pl.district,
+    community: distInfo?.community?.price ?? null,
+    apartment: distInfo?.apartment?.price ?? distInfo?.apartment?.price_approx ?? null,
+    villageRange: Array.isArray(distInfo?.village?.range) ? distInfo.village.range : null,
+    villageNote: distInfo?.village?.note || '',
+    refs2022: Array.isArray(distInfo?.refs2022) ? distInfo.refs2022 : null,
+  };
+  const gapBand = bandByPlateId.get(pl.id) || null;
+  if (gapBand) {
+    const rooms = {};
+    for (const roomNo of [1, 2]) {
+      const list = [];
+      for (const t of GAP_TYPE_ORDER) {
+        const hit = (gapBand.byType?.[t] || []).find(item => item.room === roomNo && Number.isFinite(item.low) && Number.isFinite(item.high) && item.low < item.high);
+        if (!hit) continue;
+        const midSqm = Array.isArray(hit.sqm) && hit.sqm.length === 2 ? (hit.sqm[0] + hit.sqm[1]) / 2 : null;
+        list.push({
+          type: t,
+          label: corridor.housingTypeMeta?.[t]?.label || t,
+          low: hit.low,
+          median: hit.median ?? Math.round((hit.low + hit.high) / 2),
+          high: hit.high,
+          sqm: hit.sqm || null,
+          unitPrice: midSqm ? Math.round((hit.median ?? (hit.low + hit.high) / 2) / midSqm) : null,
+          basis: hit.basis || '',
+        });
+      }
+      if (list.length) rooms[String(roomNo)] = list;
+    }
+    pl.housingGap = {
+      grain: 'corridor',
+      scope: String(gapBand.sourceName || `${pl.name}分形态行情参考`).replace(/[（(][^）)]*[）)]/g, '').trim(),
+      period: gapBand.period || atlasAsOf.slice(0, 7),
+      rooms,
+      districtRef: distRef,
+    };
+  } else {
+    pl.housingGap = {
+      grain: 'district',
+      scope: `${pl.district}区级分形态参考`,
+      period: atlasAsOf.slice(0, 7),
+      districtRef: distRef,
+    };
+  }
+
   pl.facilityCount = streetFacs.length;
   pl.riskIds = plateRisks;
   delete pl.seedXY;

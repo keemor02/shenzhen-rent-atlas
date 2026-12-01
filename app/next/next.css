@@ -73,7 +73,36 @@ a:hover { text-decoration: underline; }
   background: var(--bg);
   contain: layout style paint;
 }
+.nx-tile-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: var(--bg);
+  opacity: 0;
+  transition: opacity 0.24s ease;
+  /* 样式 D 暖阳羊皮纸统一调色：将冰冷街道底图柔化为海拉鲁暖纸质感 */
+  filter: sepia(0.24) saturate(0.74) contrast(0.95) brightness(1.03);
+}
+.nx-tile-layer.is-mid { opacity: 0.44; }
+.nx-tile-layer.is-close { opacity: 0.88; }
+.nx-tile-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+.nx-tile-img {
+  position: absolute;
+  display: block;
+  user-select: none;
+  pointer-events: none;
+}
 #nx-svg {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
@@ -1103,6 +1132,154 @@ a:hover { text-decoration: underline; }
   color: var(--fg);
 }
 .nx-line-pill i { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+
+/* 详情页：小区房 vs 城中村分形态租金价差参考卡 */
+.nx-gap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nx-gap-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.nx-gap-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.nx-gap-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg);
+}
+.nx-gap-grain {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: rgba(89, 72, 52, 0.08);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+}
+.nx-gap-grain.is-corridor {
+  background: var(--good-soft);
+  color: var(--good);
+}
+.nx-gap-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--fill-subtle);
+  flex-shrink: 0;
+}
+.nx-gap-seg button {
+  border: 0;
+  background: transparent;
+  padding: 2.5px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.nx-gap-seg button[aria-pressed="true"] {
+  background: var(--surface-solid);
+  color: var(--fg);
+  box-shadow: var(--shadow-seg);
+}
+.nx-gap-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nx-gap-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nx-gap-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.nx-gap-row-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.nx-gap-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.nx-gap-badge.is-village { background: #fdf2e4; color: #b86416; }
+.nx-gap-badge.is-oldEstate { background: #e8f4fc; color: #1b6fa8; }
+.nx-gap-badge.is-modernEstate { background: #e6f6ec; color: #1d7a46; }
+.nx-gap-meta {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nx-gap-price {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--fg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.nx-gap-price small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.nx-gap-track {
+  position: relative;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(89, 72, 52, 0.085);
+  overflow: hidden;
+}
+.nx-gap-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 99px;
+}
+.nx-gap-bar.is-village { background: rgba(196, 122, 28, 0.56); }
+.nx-gap-bar.is-oldEstate { background: rgba(27, 111, 168, 0.52); }
+.nx-gap-bar.is-modernEstate { background: rgba(29, 122, 70, 0.54); }
+.nx-gap-med {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 1px solid #fffdf8;
+}
+.nx-gap-med.is-village { background: #b86416; }
+.nx-gap-med.is-oldEstate { background: #1b6fa8; }
+.nx-gap-med.is-modernEstate { background: #1d7a46; }
+.nx-gap-takeaway {
+  margin: 0;
+  padding-top: 6px;
+  border-top: 0.5px solid var(--hairline);
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--fg-secondary);
+}
 
 /* 详情页：高架/轨交噪声体检与一键实景入口（去重减负，不内嵌重复小地图） */
 .nx-noise-card {

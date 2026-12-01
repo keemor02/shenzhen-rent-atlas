@@ -83,6 +83,9 @@
     let condOpen = false;
     let browseSort = 'hot';
     let pkRoomMetric = 'dims';
+    let gapRoomPref = '';
+    let launcherLive = false;
+    let liveTilesOn = false;
     let roomFormPlateId = '';
     let roomFormPrefill = null;
     let roomFormDraft = null;
@@ -384,7 +387,7 @@
 
     function renderMapNow() {
       if (!evalResult) return '';
-      return map.render({ state, evalResult, store, theme, ...currentMapInsets(), selectedStation });
+      return map.render({ state, evalResult, store, theme, ...currentMapInsets(), selectedStation, liveTiles: launcherLive && liveTilesOn });
     }
 
     function showToast(msg) {
@@ -499,7 +502,7 @@
       const isAff = state.housingTrack === 'affordable';
       const hasWork = Boolean(evalResult?.dest1);
       const adv = currentAdvView();
-      const overlayCount = (L.facilities ? 1 : 0) + (L.risks ? 1 : 0) + (L.noiseCorridors ? 1 : 0) + (!isAff && L.affordable ? 1 : 0) + (adv ? 1 : 0);
+      const overlayCount = (L.facilities ? 1 : 0) + (L.risks ? 1 : 0) + (L.noiseCorridors ? 1 : 0) + (!isAff && L.affordable ? 1 : 0) + (adv ? 1 : 0) + (launcherLive && liveTilesOn ? 1 : 0);
       $('#nx-more-dot').hidden = overlayCount === 0;
 
       const facSub = L.facilities
@@ -535,6 +538,12 @@
             <button type="button" data-adv-view="density" aria-pressed="${adv === 'density'}">街道人口密度</button>
             <button type="button" data-adv-view="macro" aria-pressed="${adv === 'macro'}">各区均价总览</button>
             ${hasWork ? `<button type="button" data-adv-view="radial" aria-pressed="${adv === 'radial'}">时间靶图</button>` : ''}
+          </div>
+        </div>` : ''}
+        ${launcherLive ? `<div class="nx-pop-sec">
+          <div class="nx-pop-sec-head"><span>本机联网底图</span><small>样式 D · 放大自动浮现</small></div>
+          <div class="nx-chip-group">
+            <button type="button" data-toggle-live-tiles aria-pressed="${liveTilesOn}">暖纸街景底图</button>
           </div>
         </div>` : ''}`;
     }
@@ -2031,8 +2040,132 @@
         </form>`;
       }
 
+      // 小区房 vs 城中村分形态价差参考卡（走廊分形态统计优先，其余片区诚实呈现区级参考口径）
+      let housingGapHtml = '';
+      const gap = pl.housingGap;
+      if (gap) {
+        if (gap.grain === 'corridor' && gap.rooms) {
+          const hasR1 = Boolean(gap.rooms['1']?.length);
+          const hasR2 = Boolean(gap.rooms['2']?.length);
+          const autoRoom = (state.sqm >= 55 && hasR2) ? '2' : (hasR1 ? '1' : '2');
+          const roomKey = (gapRoomPref && gap.rooms[gapRoomPref]?.length) ? gapRoomPref : autoRoom;
+          const rows = gap.rooms[roomKey] || [];
+          if (rows.length) {
+            const maxHi = Math.max(...rows.map(r => r.high), 1) * 1.04;
+            const segHtml = (hasR1 && hasR2)
+              ? `<div class="nx-gap-seg" role="group" aria-label="户型口径">` +
+                `<button type="button" data-gap-room="1" aria-pressed="${roomKey === '1'}">单间/一房</button>` +
+                `<button type="button" data-gap-room="2" aria-pressed="${roomKey === '2'}">两房</button></div>`
+              : '';
+            const barsHtml = rows.map(r => {
+              const lPct = Math.max(0, Math.min(86, (r.low / maxHi) * 100));
+              const wPct = Math.max(8, Math.min(100 - lPct, ((r.high - r.low) / maxHi) * 100));
+              const mPct = Math.max(lPct + 2, Math.min(lPct + wPct - 2, ((r.median || (r.low + r.high) / 2) / maxHi) * 100));
+              const metaBits = [
+                Array.isArray(r.sqm) ? `${r.sqm[0]}–${r.sqm[1]}㎡` : '',
+                r.unitPrice ? `约${r.unitPrice}/㎡` : '',
+              ].filter(Boolean).join(' · ');
+              return `<div class="nx-gap-row" title="${esc(r.basis || '')}">
+                <div class="nx-gap-row-top">
+                  <span class="nx-gap-row-left"><span class="nx-gap-badge is-${esc(r.type)}">${esc(r.label)}</span><span class="nx-gap-meta">${esc(metaBits)}</span></span>
+                  <span class="nx-gap-price">${money(r.low)}–${money(r.high)}<small>/月</small></span>
+                </div>
+                <div class="nx-gap-track"><div class="nx-gap-bar is-${esc(r.type)}" style="left:${lPct.toFixed(1)}%;width:${wPct.toFixed(1)}%"></div><i class="nx-gap-med is-${esc(r.type)}" style="left:${mPct.toFixed(1)}%"></i></div>
+              </div>`;
+            }).join('');
+            const vRow = rows.find(r => r.type === 'village');
+            const eRow = rows.find(r => r.type === 'modernEstate') || rows.find(r => r.type === 'oldEstate');
+            let takeaway = '';
+            if (vRow && eRow) {
+              const diff = Math.max(0, Math.round(eRow.median - vRow.median));
+              const ratio = vRow.median > 0 ? (eRow.median / vRow.median).toFixed(1) : '';
+              takeaway = `同片区${eRow.label}中位比城中村贵约 ${money(diff)}/月（约 ${ratio}×）；城中村多为自定/商业水电，每月水电常多花 ¥150–¥300，实付价差会缩窄。`;
+            } else if (eRow && !vRow) {
+              const dr = gap.districtRef;
+              takeaway = `本片区以成熟小区为主，城中村房源较少${dr?.villageRange ? `（同区城中村单间参考 ${dr.villageRange[0]}–${dr.villageRange[1]}元/㎡）` : ''}。`;
+            }
+            housingGapHtml = `<section class="nx-inset-group nx-gap-card" data-gap-grain="corridor">
+              <div class="nx-gap-head">
+                <div class="nx-gap-title-wrap"><span class="nx-gap-title">小区 vs 城中村价差</span><span class="nx-gap-grain is-corridor">走廊参考 · ${esc(gap.period)}</span></div>
+                ${segHtml}
+              </div>
+              <div class="nx-gap-rows">${barsHtml}</div>
+              ${takeaway ? `<p class="nx-gap-takeaway">${esc(takeaway)}</p>` : ''}
+            </section>`;
+          }
+        } else if (gap.grain === 'district' && gap.districtRef) {
+          const dr = gap.districtRef;
+          const hasCurPair = Number.isFinite(dr.community) && Array.isArray(dr.villageRange) && dr.villageRange.length === 2;
+          const has2022Pair = Array.isArray(dr.refs2022) && Number.isFinite(dr.refs2022[0]) && Number.isFinite(dr.refs2022[2]);
+          if (hasCurPair) {
+            const [vLo, vHi] = dr.villageRange;
+            const vMid = (vLo + vHi) / 2;
+            const axisMax = Math.max(dr.community, vHi, 1) * 1.08;
+            const vL = Math.max(0, (vLo / axisMax) * 100);
+            const vW = Math.max(8, ((vHi - vLo) / axisMax) * 100);
+            const cW = Math.max(10, (dr.community / axisMax) * 100);
+            const sqmEstV = state.sqm > 0 ? `按${state.sqm}㎡约${money(vLo * state.sqm)}–${money(vHi * state.sqm)}` : '区级单间区间';
+            const sqmEstC = state.sqm > 0 ? `按${state.sqm}㎡约${money(dr.community * state.sqm)}/月` : '区级小区均价';
+            const ratio = vMid > 0 ? (dr.community / vMid).toFixed(1) : '';
+            housingGapHtml = `<section class="nx-inset-group nx-gap-card" data-gap-grain="district">
+              <div class="nx-gap-head">
+                <div class="nx-gap-title-wrap"><span class="nx-gap-title">小区 vs 城中村参考</span><span class="nx-gap-grain">${esc(dr.district)}区级 · 非本片区实测</span></div>
+              </div>
+              <div class="nx-gap-rows">
+                <div class="nx-gap-row">
+                  <div class="nx-gap-row-top">
+                    <span class="nx-gap-row-left"><span class="nx-gap-badge is-village">城中村单间</span><span class="nx-gap-meta">${esc(sqmEstV)}</span></span>
+                    <span class="nx-gap-price">${vLo}–${vHi}<small>元/㎡</small></span>
+                  </div>
+                  <div class="nx-gap-track"><div class="nx-gap-bar is-village" style="left:${vL.toFixed(1)}%;width:${vW.toFixed(1)}%"></div></div>
+                </div>
+                <div class="nx-gap-row">
+                  <div class="nx-gap-row-top">
+                    <span class="nx-gap-row-left"><span class="nx-gap-badge is-modernEstate">普通小区</span><span class="nx-gap-meta">${esc(sqmEstC)}</span></span>
+                    <span class="nx-gap-price">${dr.community}<small>元/㎡</small></span>
+                  </div>
+                  <div class="nx-gap-track"><div class="nx-gap-bar is-modernEstate" style="left:0;width:${cW.toFixed(1)}%"></div></div>
+                </div>
+              </div>
+              <p class="nx-gap-takeaway">${esc(dr.district)}普通小区均价约为城中村单间中位的 ${ratio}×；本片区暂缺独立分形态样本，看房建议以「记录实地看房」核实水电全成本。</p>
+            </section>`;
+          } else if (has2022Pair) {
+            const [c22, , v22] = dr.refs2022;
+            const axisMax = Math.max(c22, v22, 1) * 1.08;
+            const ratio = v22 > 0 ? (c22 / v22).toFixed(1) : '';
+            const curNote = Number.isFinite(dr.community)
+              ? `${dr.district}当期普通小区均价 ${dr.community}元/㎡，城中村当期缺同口径统计（保留为空）；以下为 2022 市住建局历史基准（小区约为城中村 ${ratio}×）。`
+              : `${dr.district}当期分形态数据不完整，以下为 2022 市住建局官方历史基准（小区约为城中村 ${ratio}×）。`;
+            housingGapHtml = `<section class="nx-inset-group nx-gap-card" data-gap-grain="district">
+              <div class="nx-gap-head">
+                <div class="nx-gap-title-wrap"><span class="nx-gap-title">小区 vs 城中村参考</span><span class="nx-gap-grain">${esc(dr.district)} · 2022官方基准</span></div>
+              </div>
+              <div class="nx-gap-rows">
+                <div class="nx-gap-row">
+                  <div class="nx-gap-row-top">
+                    <span class="nx-gap-row-left"><span class="nx-gap-badge is-village">城中村</span><span class="nx-gap-meta">2022市住建局参考</span></span>
+                    <span class="nx-gap-price">${v22}<small>元/㎡</small></span>
+                  </div>
+                  <div class="nx-gap-track"><div class="nx-gap-bar is-village" style="left:0;width:${Math.max(10, (v22 / axisMax) * 100).toFixed(1)}%"></div></div>
+                </div>
+                <div class="nx-gap-row">
+                  <div class="nx-gap-row-top">
+                    <span class="nx-gap-row-left"><span class="nx-gap-badge is-modernEstate">普通小区</span><span class="nx-gap-meta">2022市住建局参考</span></span>
+                    <span class="nx-gap-price">${c22}<small>元/㎡</small></span>
+                  </div>
+                  <div class="nx-gap-track"><div class="nx-gap-bar is-modernEstate" style="left:0;width:${Math.max(10, (c22 / axisMax) * 100).toFixed(1)}%"></div></div>
+                </div>
+              </div>
+              <p class="nx-gap-takeaway">${esc(curNote)}</p>
+            </section>`;
+          }
+        }
+      }
+
       // 合规底线：只呈现片区级聚合统计区间（strictly grain === 'band' && low < high），严禁单套精确挂牌价冒充片区区间！
-      const marketRents = row.rentsMatched.filter(r => r.grain === 'band' && Number.isFinite(r.low) && Number.isFinite(r.high) && r.low < r.high);
+      const marketRents = gap?.grain === 'corridor'
+        ? []
+        : row.rentsMatched.filter(r => r.grain === 'band' && Number.isFinite(r.low) && Number.isFinite(r.high) && r.low < r.high);
       const catBands = [];
       const seenCat = new Set();
       for (const r of marketRents) {
@@ -2203,6 +2336,7 @@
         </div>
         ${tags.length ? `<div class="nx-meta-pills">${tags.join('')}</div>` : ''}
         ${evalResult.dest1 ? dimHtml : ''}
+        ${housingGapHtml}
         ${noiseRealviewHtml}
         ${insightHtml}
         <div class="nx-cta-row">
@@ -2791,12 +2925,20 @@
         confirmDeleteRoomId = '';
         renderSheets();
       }
-      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
+      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
+      if (d.gapRoom) { gapRoomPref = d.gapRoom; renderSheets(); return; }
+      if ('toggleLiveTiles' in d) {
+        liveTilesOn = !liveTilesOn;
+        renderMorePopover();
+        renderMapNow();
+        showToast(liveTilesOn ? '已开启暖纸街景底图（放大至片区自动浮现真实街道）' : '已切回纯矢量水彩底图');
+        return;
+      }
       if (d.lineFocus) {
         if (state.lineFocus === d.lineFocus && el.classList.contains('is-on')) { exitLineFocus(); return; }
         enterLineFocus(d.lineFocus);
@@ -2878,6 +3020,7 @@
       if (d.riskFilter !== undefined) { store.patch({ riskFilter: state.riskFilter === d.riskFilter ? '' : d.riskFilter, status: '' }); return; }
       if ('resetMore' in d) {
         if (microCamera) { map.camera.restore(microCamera); microCamera = null; }
+        liveTilesOn = false;
         store.patch({
           macroOpen: false, layout: 'geo',
           fillLayer: state.housingTrack === 'affordable' ? 'affordable' : (evalResult?.dest1 ? 'score' : 'rent'),
@@ -3177,6 +3320,25 @@
       fitIntoSafeArea(initPl ? initPl.bounds : map.world, Boolean(initPl));
       renderMapNow();
     });
+
+    // 仅当通过本机 launcher.py 启动（127.0.0.1 / localhost）时，探测本地瓦片代理状态以解锁样式 D 开关；单文件离线零网络请求
+    if (
+      typeof global.fetch === 'function' &&
+      global.location?.protocol === 'http:' &&
+      (global.location.hostname === '127.0.0.1' || global.location.hostname === 'localhost')
+    ) {
+      global.fetch('/api/status', { cache: 'no-store' })
+        .then(r => (r.ok ? r.json() : null))
+        .then(json => {
+          if (json?.ok && json?.data?.hasTileProxy) {
+            launcherLive = true;
+            if (qs.get('tiles') === '1') liveTilesOn = true;
+            renderMorePopover();
+            if (liveTilesOn) renderMapNow();
+          }
+        })
+        .catch(() => {});
+    }
   }
 
   if (typeof document !== 'undefined') bootNext();

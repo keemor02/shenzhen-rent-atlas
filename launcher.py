@@ -24,6 +24,64 @@ DISTRICTS = set("南山区 福田区 罗湖区 宝安区 龙华区 盐田区 龙
 REPORT = "https://www.creprice.cn/report/sz/"
 LOCK = threading.Lock()
 CACHE = {}
+TILE_CACHE = {}
+TILE_CACHE_MAX = 450
+TILE_TTL = 86400
+SHENZHEN_TILE_BBOX = (113.65, 22.38, 114.68, 22.92)
+
+
+def tile_intersects_shenzhen(z, x, y):
+    if not (10 <= z <= 17):
+        return False
+    n = 1 << z
+    if x < 0 or y < 0 or x >= n or y >= n:
+        return False
+    lon_w = (x / n) * 360.0 - 180.0
+    lon_e = ((x + 1) / n) * 360.0 - 180.0
+    lat_n = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * y / n))))
+    lat_s = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * (y + 1) / n))))
+    min_lon, min_lat, max_lon, max_lat = SHENZHEN_TILE_BBOX
+    return not (lon_e < min_lon or lon_w > max_lon or lat_n < min_lat or lat_s > max_lat)
+
+
+def fetch_street_tile(z, x, y):
+    if not tile_intersects_shenzhen(z, x, y):
+        raise KeyError("out-of-bounds")
+    tkey = (z, x, y)
+    now_t = time.monotonic()
+    with LOCK:
+        hit = TILE_CACHE.get(tkey)
+        if hit and now_t - hit[0] < TILE_TTL:
+            return hit[1], hit[2]
+    custom_tpl = os.environ.get("TILE_URL_TEMPLATE", "").strip()
+    if custom_tpl and custom_tpl.startswith("https://"):
+        tile_url = custom_tpl.format(z=z, x=x, y=y, s=((x + y) % 4) + 1)
+    else:
+        sub = ((x + y) % 4) + 1
+        tile_url = (
+            f"https://webrd0{sub}.is.autonavi.com/appmaptile"
+            f"?lang=zh_cn&size=1&scale=2&style=8&x={x}&y={y}&z={z}"
+        )
+    req = urllib.request.Request(
+        tile_url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Accept": "image/png,image/webp,image/*,*/*;q=0.8",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=6) as resp:
+        data = resp.read(524289)
+        if not data or len(data) > 524288:
+            raise ValueError("invalid tile size")
+        mime = (resp.headers.get("Content-Type") or "image/png").split(";")[0].strip()
+        if not mime.startswith("image/"):
+            raise ValueError("non-image tile")
+    with LOCK:
+        if len(TILE_CACHE) >= TILE_CACHE_MAX:
+            oldest = min(TILE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            TILE_CACHE.pop(oldest, None)
+        TILE_CACHE[tkey] = (now_t, data, mime)
+    return data, mime
 
 
 def now():
@@ -221,6 +279,8 @@ def adjacent_map(folder):
 
 def open_map(mapfile,port,launch):
     page=mapfile.read_text(encoding='utf-8')
+    # 仅在本机启动器响应中允许同源图片（/api/tile/），磁盘上的离线 index.html 保持严格 img-src data:;
+    served_page=page.replace("img-src data:;", "img-src data: 'self';", 1)
     try:
         atlas=script_data(page,'fine-data')
     except ValueError:
@@ -232,11 +292,11 @@ def open_map(mapfile,port,launch):
         def log_message(self,*args):
             return
 
-        def reply(self,code,body,mime):
+        def reply(self,code,body,mime,cache_control='no-store'):
             self.send_response(code)
             self.send_header('Content-Type',mime)
             self.send_header('Content-Length',str(len(body)))
-            self.send_header('Cache-Control','no-store')
+            self.send_header('Cache-Control',cache_control)
             self.send_header('X-Content-Type-Options','nosniff')
             self.end_headers()
             self.wfile.write(body)
@@ -247,13 +307,22 @@ def open_map(mapfile,port,launch):
                 return self.reply(403,b'Forbidden','text/plain')
             url=urllib.parse.urlsplit(self.path)
             if url.path in ('/','/index.html'):
-                return self.reply(200,page.encode(),'text/html; charset=utf-8')
+                return self.reply(200,served_page.encode(),'text/html; charset=utf-8')
             if url.path=='/favicon.ico':
                 return self.reply(204,b'','image/x-icon')
+            tile_m=re.fullmatch(r'/api/tile/(\d{1,2})/(\d{1,6})/(\d{1,6})\.png', url.path)
+            if tile_m:
+                try:
+                    data,mime=fetch_street_tile(int(tile_m[1]),int(tile_m[2]),int(tile_m[3]))
+                    return self.reply(200,data,mime,'public, max-age=86400')
+                except KeyError:
+                    return self.reply(404,b'Out of bounds','text/plain')
+                except (ValueError,OSError):
+                    return self.reply(502,b'Tile unavailable','text/plain')
             params=urllib.parse.parse_qs(url.query)
             key=lambda k:params.get(k,[''])[0]
             if url.path=='/api/status':
-                payload={'ok':True,'data':{'service':'shenzhen-rent-atlas','hasAmapKey':bool(os.environ.get('AMAP_WEB_KEY','').strip())}}
+                payload={'ok':True,'data':{'service':'shenzhen-rent-atlas','hasAmapKey':bool(os.environ.get('AMAP_WEB_KEY','').strip()),'hasTileProxy':True}}
                 return self.reply(200,json.dumps(payload).encode(),'application/json; charset=utf-8')
             if url.path=='/api/districts':
                 load=latest_report

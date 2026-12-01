@@ -9,6 +9,22 @@
     "apartment": { "label": "商业公寓", "utility": "市场化长租/商住公寓，随租随签（务必核实是否商水商电及管理费）" },
     "affordable": { "label": "保租房", "utility": "政府/园区保障性租赁住房，约市场价6折（须满足社保/无房或单位申请条件）" }
   },
+  "plateMap": {
+    "xixiang-pingzhou": ["p-bihai", "p-pingzhou", "p-xixiang"],
+    "xixiang-gushu": ["p-gushu"],
+    "nanshan-yuehai-dachong": ["p-gaoxinyuan", "p-shenda", "p-houhai"],
+    "nanshan-shahe-baishizhou": ["p-baishizhou"],
+    "nanshan-nanyou": ["p-nanyou"],
+    "nanshan-xili": ["p-liuxian", "p-xilicenter", "p-baimang"],
+    "baoan-xinan-fanshen": ["p-baozhong", "p-fanshen", "p-lingzhi", "p-xingdong"],
+    "baoan-fuyong": ["st-440306020000", "p-qiaotou"],
+    "baoan-shajing": ["p-shajingcenter"],
+    "futian-meilin": ["p-shangmeilin", "p-xiameilin"],
+    "futian-shatou-shawei": ["p-shawei"],
+    "futian-jingtian": ["p-jingtian"],
+    "longhua-minzhi": ["p-hongshan", "p-minzhi"],
+    "longgang-bantian": ["p-wuhe", "p-huaweibantian"]
+  },
   "officialAffordableProjects": [
     {
       "id": "v2-chuangzhi-yuncheng",

@@ -16,8 +16,9 @@
 <body>
 
 <div id="app-shell" class="app-shell" data-active-mob-tab="map">
-  <!-- 全屏边缘到边缘地图舞台（塞尔达旷野色块画风） -->
+  <!-- 全屏边缘到边缘地图舞台（塞尔达旷野色块画风；联网启动器可选叠加样式 D 暖纸街景底图） -->
   <main id="nx-stage" class="nx-stage">
+    <div id="nx-tile-layer" class="nx-tile-layer" aria-hidden="true" hidden></div>
     <svg id="nx-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="租房地图 · 深圳"></svg>
 
     <!-- 侧栏收起时的左上极简唤起按钮（仅桌面收起态显示） -->
