@@ -329,6 +329,59 @@
       return { leftInset, topInset, bottomInset };
     }
 
+    const vpEl = $('#nx-viewport-plate');
+    let lastVpSig = '';
+    function syncViewportSuppress() {
+      if (!vpEl) return;
+      const toastVisible = !$('#nx-toast')?.hidden;
+      vpEl.classList.toggle('is-suppressed', toastVisible);
+    }
+    function updateViewportPlate(hit) {
+      if (!vpEl) return;
+      const mob = isMobile();
+      const hideMob = mob && (mobTab !== 'map' || !$('#nx-mobile-sheet')?.hidden);
+      if (!hit?.row || hideMob) {
+        if (!vpEl.hidden || lastVpSig) {
+          vpEl.hidden = true;
+          vpEl.dataset.vpPlate = '';
+          lastVpSig = '';
+        }
+        return;
+      }
+      const row = hit.row;
+      const pl = row.plate;
+      const isCur = state.selectedPlateId === pl.id;
+      const meta = state.housingTrack === 'affordable'
+        ? (row.affordable?.length ? `${row.affordable.length}个保租房` : '暂无保租房')
+        : [
+            fmtPriceMain(row),
+            row.route ? `${row.route.minutes}分` : '',
+            (evalResult?.dest1 && row.eligible) ? `${row.fit.total}分` : '',
+          ].filter(Boolean).join(' · ');
+      const topPx = mob ? `${Math.max(58, currentMapInsets().topInset)}px` : '';
+      const sig = `${pl.id}|${isCur}|${hit.color}|${meta}|${topPx}`;
+      if (sig === lastVpSig && !vpEl.hidden) {
+        syncViewportSuppress();
+        return;
+      }
+      lastVpSig = sig;
+      vpEl.dataset.vpPlate = pl.id;
+      vpEl.style.top = topPx;
+      vpEl.innerHTML = `<i class="nx-vp-dot" style="background:${esc(hit.color)}"></i>` +
+        `<span class="nx-vp-name">${esc(pl.name)}</span>` +
+        (meta ? `<span class="nx-vp-meta">${esc(meta)}</span>` : '') +
+        `<span class="nx-vp-go${isCur ? ' is-open' : ''}">${isCur ? '已展开' : '详情 ›'}</span>`;
+      vpEl.hidden = false;
+      syncViewportSuppress();
+    }
+    if (vpEl) {
+      vpEl.onclick = () => {
+        const pid = vpEl.dataset.vpPlate;
+        if (pid) selectPlate(pid, false);
+      };
+    }
+    if (typeof map.setViewportHook === 'function') map.setViewportHook(updateViewportPlate);
+
     function renderMapNow() {
       if (!evalResult) return '';
       return map.render({ state, evalResult, store, theme, ...currentMapInsets(), selectedStation });
@@ -336,11 +389,12 @@
 
     function showToast(msg) {
       const el = $('#nx-toast');
-      if (!msg) { el.hidden = true; el.textContent = ''; return; }
+      if (!msg) { el.hidden = true; el.textContent = ''; syncViewportSuppress(); return; }
       el.textContent = msg;
       el.hidden = false;
+      syncViewportSuppress();
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => { el.hidden = true; state.status = ''; }, 3200);
+      toastTimer = setTimeout(() => { el.hidden = true; state.status = ''; syncViewportSuppress(); }, 3200);
     }
 
     function closePopovers(except = '') {

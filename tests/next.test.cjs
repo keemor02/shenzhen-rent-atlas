@@ -379,6 +379,9 @@ test('Built index.html & dist/index.html obey subtraction, strict compliance (ze
   assert.doesNotMatch(read('app/next/next.css'), /vector-effect:\s*none/, 'Panning CSS must never strip non-scaling-stroke or borders explode when zoomed in');
   assert.match(read('app/next/next-map.js'), /reuseGeo/, 'next-map.js should keep static .v3-geo DOM persistent across pan/zoom settles');
   assert.match(read('app/next/next-map.js'), /labelScaleFor/, 'next-map.js should smoothly enlarge map typography as user zooms into neighborhoods');
+  assert.match(html, /id="nx-viewport-plate"/, 'V2.0 Plan C: non-modal top viewport plate pill must exist');
+  assert.match(read('app/next/next-map.js'), /class="plate-rim"/, 'V2.0 Plan A: close-zoom watercolor inner rim must render without CPU SVG filters');
+  assert.match(read('app/next/next-map.js'), /viewportCenterPlate/, 'V2.0 Plan C: map must expose exact ray-casting viewportCenterPlate lookup');
 
   assert.match(ui, /captureRoomFormDraft/, 'Task B: next-ui.js must capture and preserve room-form drafts across refreshes and resize');
   assert.match(ui, /data-confirm-delete-room/, 'Task B: room deletion must require explicit two-step inline confirmation');
@@ -461,4 +464,46 @@ test('Task B store resilience: storage write-failure honesty, corrupt cache warn
   assert.equal(tabA.listRooms().some(r => r.title === '跨标签实测房 602'), true, 'Tab A should receive room saved in Tab B');
   assert.equal(tabA.state.seen.has('p-liuxian'), true, 'Tab A must keep its own explored seen trace');
   assert.equal(tabA.state.seen.has('p-pingzhou'), true, 'Tab A must merge Tab B explored seen trace');
+});
+
+test('V2.0 Plan A+C runtime: semantic zoom watercolor inner rim at close zoom and exact ray-casting viewportCenterPlate', () => {
+  const { store, engine, ctx } = bootNext();
+  const theme = ctx.NEXT_THEME;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fakeSvg = makeFakeSvg(1440, 900);
+  const map = ctx.createNextMap(fakeSvg, atlas, engine, timing, esc);
+  store.state.work = '科兴科学园';
+  store.state.sqm = 35;
+  const ev = engine.evaluateAll(store.state, store);
+
+  // 1. Overview (k < 2.8): full Hyrule blocks, zero plate-rim, viewportCenterPlate returns null
+  map.camera.reset();
+  let lastVpHit = 'unset';
+  map.setViewportHook(hit => { lastVpHit = hit; });
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /data-rim-tier="0"/, 'Citywide overview must use rim tier 0 (full Hyrule blocks)');
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="plate-rim"/, 'Overview must not render close-zoom plate rims');
+  assert.equal(lastVpHit, null, 'Overview must hide non-modal top viewport plate pill');
+
+  // 2. Deep close-up on 留仙洞 (camZoom >= 3.2): clears interior fill opacity & renders clipped watercolor inner rim + exact center hit!
+  const lx = engine.plateById.get('p-liuxian');
+  map.camera.fit(lx.bounds);
+  map.camera.control('in');
+  map.camera.control('in');
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 0 });
+  assert.match(fakeSvg.innerHTML, /data-rim-tier="2"/, 'Deep neighborhood zoom must switch to rim tier 2');
+  assert.match(fakeSvg.innerHTML, /class="plate-rim" clip-path="url\(#pc-p-liuxian\)"/, 'Close zoom must render clipped colored-pencil inner rim for 留仙洞');
+  assert.ok(lastVpHit?.row?.plate?.id, 'Close zoom must report a real viewport-center plate via ray-casting');
+  assert.equal(lastVpHit.row.plate.id, 'p-liuxian', 'Centered close zoom on 留仙洞 bounds must resolve p-liuxian');
+
+  // 3. Mobile 390x844 close zoom must also trigger rim tier 2 & viewportCenterPlate via resolution-independent camZoom!
+  const mobSvg = makeFakeSvg(390, 844);
+  const mobMap = ctx.createNextMap(mobSvg, atlas, engine, timing, esc);
+  let mobVpHit = 'unset';
+  mobMap.setViewportHook(hit => { mobVpHit = hit; });
+  mobMap.camera.fit(lx.bounds);
+  mobMap.render({ state: store.state, evalResult: ev, store, theme, leftInset: 0, topInset: 62, bottomInset: 76 });
+  assert.match(mobSvg.innerHTML, /data-rim-tier="2"/, 'Mobile 390x844 close zoom on 留仙洞 must switch to rim tier 2 via camZoom');
+  assert.match(mobSvg.innerHTML, /class="plate-rim" clip-path="url\(#pc-p-liuxian\)"/, 'Mobile close zoom must render clipped inner watercolor rim');
+  assert.equal(mobVpHit?.row?.plate?.id, 'p-liuxian', 'Mobile close zoom centered on 留仙洞 must resolve p-liuxian in viewportCenterPlate');
 });

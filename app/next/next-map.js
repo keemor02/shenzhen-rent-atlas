@@ -120,7 +120,50 @@
       return (lns && METRO_COLORS[lns[0]]) || '#2c7ea8';
     };
 
-    // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层
+    // 预解析 117 片区及裁切街道多边形环，用于近景「方案 C」毫秒级精确射线法视野中心片区探测
+    function parseRings(pathStr) {
+      const rings = [];
+      let cur = null;
+      const re = /([MLZ])([^MLZ]*)/g;
+      let m;
+      while ((m = re.exec(String(pathStr || '')))) {
+        const cmd = m[1];
+        if (cmd === 'Z') {
+          if (cur && cur.length >= 3) rings.push(cur);
+          cur = null;
+          continue;
+        }
+        const nums = m[2].trim().split(/[\s,]+/).map(Number);
+        if (cmd === 'M') {
+          if (cur && cur.length >= 3) rings.push(cur);
+          cur = [];
+        }
+        if (!cur) cur = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+          if (Number.isFinite(nums[i]) && Number.isFinite(nums[i + 1])) cur.push([nums[i], nums[i + 1]]);
+        }
+      }
+      if (cur && cur.length >= 3) rings.push(cur);
+      return rings;
+    }
+    function pointInRings(x, y, rings) {
+      let inside = false;
+      for (const ring of rings) {
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const xi = ring[i][0], yi = ring[i][1];
+          const xj = ring[j][0], yj = ring[j][1];
+          if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)) {
+            inside = !inside;
+          }
+        }
+      }
+      return inside;
+    }
+    const plateRings = new Map((atlas.plates || []).map(p => [p.id, parseRings(p.p)]));
+    const clipRings = new Map((atlas.streetClips || []).map(c => [c.id, parseRings(c.p)]));
+    let viewportHook = null;
+
+    // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层，同时实时更新方案 C 视野中心胶囊
     function fastTransform(view) {
       if (typeof svg.querySelector !== 'function') return false;
       const geo = svg.querySelector('.v3-geo');
@@ -133,6 +176,7 @@
         const dx = view.tx - btx * rk, dy = view.ty - bty * rk;
         ov.setAttribute('transform', `matrix(${rk.toFixed(5)} 0 0 ${rk.toFixed(5)} ${dx.toFixed(2)} ${dy.toFixed(2)})`);
       }
+      if (lastPayload && typeof viewportHook === 'function') viewportHook(viewportCenterPlate(lastPayload, view));
       return true;
     }
 
@@ -806,6 +850,8 @@
 
     function renderGeo(state, evalResult, M, leftInset = 0, selectedStation = '', topInset = 0, bottomInset = 0) {
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
+      const isCompact = w < 900;
+      const camZoom = camera.snapshot().zoom || 1;
       svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
       const fmt = n => Number(n).toFixed(2);
       const inView = ([x0, y0, x1, y1]) => x1 * k + tx > -20 && x0 * k + tx < w + 20 && y1 * k + ty > -20 && y0 * k + ty < h + 20;
@@ -833,12 +879,16 @@
       }
       const activeNoiseKey = activeNoiseList.map(c => c.id).join(',');
 
-      // 静动分层：平移缩放停稳若底图数据/选中态未变，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
+      // 方案 A 语义缩放分阶（按分辨率无关的 camZoom 切换，桌面端与手机端体验完全一致）：
+      // 远景海拉鲁满铺(0) -> 中景过渡退色(1, >=2.0x) -> 近景中心清透+彩铅水彩内晕疆界(2, >=3.2x)
+      const zoomRimTier = camZoom >= 3.2 ? 2 : (camZoom >= 2.0 ? 1 : 0);
+
+      // 静动分层：平移缩放停稳若底图数据/选中态/语义缩放分阶未变，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
       const geoKey = [
         M.bg, effFill, state.housingTrack, state.affFilter, state.trendKind,
         state.sqm, state.budget, state.profile, focusedPlateId, state.selectedLandmarkId,
         mf.terrain !== false, L.commute, showPremiumOverlays, metroAlpha, (state.usedHubs || []).join(','),
-        activeNoiseKey, state.selectedNoiseId || '', lineFocus,
+        activeNoiseKey, state.selectedNoiseId || '', lineFocus, zoomRimTier, isCompact ? 'm' : 'd',
       ].join('|');
       const existingGeo = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
       const existingOv = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
@@ -848,6 +898,10 @@
       if (!reuseGeo) {
         const clipPathById = new Map((atlas.streetClips || []).map(c => [c.id, c.p]));
         const clipsMarkup = (atlas.streetClips || []).map(c => `<clipPath id="${esc(c.id)}"><path d="${c.p}"/></clipPath>`).join('');
+        // 仅在近景分阶（zoomRimTier > 0）生成片区内部裁剪路径，用于零滤镜彩铅水彩内晕边（绝不溢出邻区）
+        const plateClipsMarkup = zoomRimTier > 0
+          ? atlas.plates.map(p => `<clipPath id="pc-${esc(p.id)}"><path d="${p.p}"/></clipPath>`).join('')
+          : '';
         const parts = [
           `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
           `<defs>` +
@@ -855,9 +909,9 @@
             `<pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(0.5)"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern>` +
             `<pattern id="nx-est" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45) scale(${(0.9 / k).toFixed(4)})"><rect width="1.6" height="5" fill="${M.estHatch}"/></pattern>` +
             `<pattern id="nx-mtn" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="scale(${(1 / k).toFixed(4)})"><circle cx="1.5" cy="1.5" r="0.85" fill="${M.mountainHatch}"/><circle cx="4.5" cy="4.5" r="0.85" fill="${M.mountainHatch}"/></pattern>` +
-            clipsMarkup +
+            clipsMarkup + plateClipsMarkup +
           `</defs>`,
-          `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
+          `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-rim-tier="${zoomRimTier}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
         ];
 
         for (const d of atlas.districts) {
@@ -882,10 +936,36 @@
           const offLine = Boolean(lineSet) && !lineSet.has(pl.id);
           const dimmed = Boolean(focusedPlateId) || (aura && !inAura30 && !inAuraWalk) || offLine;
           const fill = plateFill(row, state, M, evalResult) || 'url(#nx-hatch)';
+          const isColorFill = typeof fill === 'string' && fill.startsWith('#');
           const strokeCol = inAuraWalk ? M.destColor : inAura30 ? M.selectedStroke : M.plateStroke;
-          const strokeW = inAuraWalk ? 2.2 : inAura30 ? 1.5 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92);
+          const strokeW = inAuraWalk ? 2.2 : inAura30 ? 1.5 : (zoomRimTier === 2 ? 1.15 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92));
+          const fillOp = zoomRimTier === 2
+            ? (offLine ? '0.06' : dimmed ? '0.09' : '0.16')
+            : zoomRimTier === 1
+              ? (offLine ? '0.16' : dimmed ? '0.26' : '0.52')
+              : (offLine ? '0.32' : dimmed ? '0.46' : '0.96');
+          const dashAttr = (zoomRimTier > 0 && !inAuraWalk && !inAura30)
+            ? ` stroke-dasharray="${zoomRimTier === 2 ? '5 4' : '6 3.5'}" stroke-opacity="${zoomRimTier === 2 ? '0.62' : '0.72'}"`
+            : '';
+          let rimHtml = '';
+          if (zoomRimTier > 0 && isColorFill && row.eligible) {
+            const outerOp = zoomRimTier === 2
+              ? (offLine ? '0.10' : dimmed ? '0.15' : '0.28')
+              : (offLine ? '0.14' : dimmed ? '0.22' : '0.36');
+            const innerOp = zoomRimTier === 2
+              ? (offLine ? '0.20' : dimmed ? '0.32' : '0.60')
+              : '';
+            const outerW = isCompact ? 18 : 24;
+            const innerW = isCompact ? 6 : 7.5;
+            const midW = isCompact ? 11 : 14;
+            const rimStrokes = zoomRimTier === 2
+              ? `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${outerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+                `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${innerOp}" stroke-width="${innerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
+              : `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${midW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+            rimHtml = `<g class="plate-rim" clip-path="url(#pc-${esc(pl.id)})" pointer-events="none">${rimStrokes}</g>`;
+          }
           const est = showEst && row.eligible && priceGrade(pl) === 'district'
-            ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none"${offLine ? ' opacity="0.4"' : ''}/>`
+            ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none" opacity="${zoomRimTier === 2 ? '0.45' : offLine ? '0.4' : '1'}"/>`
             : '';
           // 探索印记：点开过=墨色虚线足迹 · 收藏=金色描边 · 实地看过房=森绿双线（像在纸地图上做的记号）
           let trace = '';
@@ -899,7 +979,7 @@
             }
           }
           if (trace) traceParts.push(pl.clipId ? `<g clip-path="url(#${esc(pl.clipId)})">${trace}</g>` : trace);
-          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${offLine ? '0.32' : dimmed ? '0.46' : '0.96'}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}" vector-effect="non-scaling-stroke"/>` + est;
+          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${fillOp}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}"${dashAttr} vector-effect="non-scaling-stroke"/>` + rimHtml + est;
         };
 
         for (const row of unclipped) parts.push(drawPlatePath(row));
@@ -936,14 +1016,28 @@
           }
         }
 
-        // 纯矢量双层选中轮廓（彻底淘汰全屏 CPU 滤镜 feMorphology，选中片区拖动依然 60fps！）
+        // 纯矢量双层选中轮廓（彻底淘汰全屏 CPU 滤镜 feMorphology，近景同步保留方案 A 清透中心与彩铅内晕）
         if (focusedRow) {
           const fpl = focusedRow.plate;
           const fFill = plateFill(focusedRow, state, M, evalResult) || M.districtFill;
+          const fIsColor = typeof fFill === 'string' && fFill.startsWith('#');
+          const fFillOp = zoomRimTier === 2 ? '0.20' : zoomRimTier === 1 ? '0.56' : '1';
+          let fRim = '';
+          if (zoomRimTier > 0 && fIsColor) {
+            const fOuterW = isCompact ? 18 : 24;
+            const fInnerW = isCompact ? 6.5 : 8;
+            const fMidW = isCompact ? 11 : 14;
+            const fRimStrokes = zoomRimTier === 2
+              ? `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.30" stroke-width="${fOuterW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+                `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.64" stroke-width="${fInnerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
+              : `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.38" stroke-width="${fMidW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+            fRim = `<g class="plate-rim" clip-path="url(#pc-${esc(fpl.id)})" pointer-events="none">${fRimStrokes}</g>`;
+          }
           const inner =
             `<path d="${fpl.p}" fill="none" fill-rule="evenodd" stroke="${M.selectedGlow}" stroke-opacity="0.48" stroke-width="6.4" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>` +
-            `<path class="plate-shape plate-selected" data-plate="${esc(fpl.id)}" role="button" tabindex="0" aria-label="${esc(fpl.name)}" d="${fpl.p}" fill="${fFill}" fill-rule="evenodd" stroke="${M.selectedStroke}" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
-            `<path d="${fpl.p}" fill="${M.selectedTint}" fill-rule="evenodd" stroke="none" pointer-events="none"/>`;
+            `<path class="plate-shape plate-selected" data-plate="${esc(fpl.id)}" role="button" tabindex="0" aria-label="${esc(fpl.name)}" d="${fpl.p}" fill="${fFill}" fill-opacity="${fFillOp}" fill-rule="evenodd" stroke="${M.selectedStroke}" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
+            fRim +
+            (zoomRimTier === 0 ? `<path d="${fpl.p}" fill="${M.selectedTint}" fill-rule="evenodd" stroke="none" pointer-events="none"/>` : '');
           parts.push(`<g id="nx-sel-glow" class="plate-selected-wrap">${fpl.clipId ? `<g clip-path="url(#${esc(fpl.clipId)})">${inner}</g>` : inner}</g>`);
         }
 
@@ -1037,7 +1131,6 @@
         }
       }
 
-      const isCompact = w < 900;
       const uiScale = labelScaleFor(k, isCompact);
       const pinScale = Math.min(1.26, 1 + (uiScale - 1) * 0.72);
       const hasMobileDrawer = Boolean(focusedPlateId || state.selectedLandmarkId || state.selectedRiskId || state.selectedFacilityId || state.selectedNoiseId || state.selectedDistrict || selectedStation);
@@ -1046,13 +1139,16 @@
       const safeBottom = isCompact ? Math.max(8, bottomInset > 0 ? bottomInset : (hasMobileDrawer ? Math.round(h * 0.48) + 12 : 76)) : 0;
       const safeBottomY = Math.max(safeTop + 60, h - safeBottom);
       const safeBox = { w, h, safeTop, safeBottomY };
+      const reserveVp = camZoom >= 1.85 && (!isCompact || !hasMobileDrawer);
       const occupied = isCompact
         ? [
             [0, 0, w, safeTop],
+            ...(reserveVp ? [[Math.max(8, mapMidX - 135), safeTop, Math.min(w - 8, mapMidX + 135), safeTop + 38]] : []),
             [0, safeBottomY, w, h],
           ]
         : [
             ...(leftInset > 0 ? [[0, 0, leftInset + 12, h]] : [[0, 0, 58, 58]]),
+            ...(reserveVp ? [[mapMidX - 150, 8, mapMidX + 150, 52]] : []),
             [w - 110, 0, w, 60],
             [w - 64, h - 140, w, h],
             [mapMidX - 240, h - 72, mapMidX + 240, h],
@@ -1495,6 +1591,38 @@
       }
     }
 
+    // 方案 C：计算当前可视画布正中心命中的真实片区（精确射线法 + 街道裁切校验，按分辨率无关的 camZoom >= 1.85 激活）
+    function viewportCenterPlate(payload, optView) {
+      if (!payload?.evalResult) return null;
+      const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0 } = payload;
+      if (state.macroOpen || (state.layers?.commute && state.layout === 'radial' && evalResult.dest1)) return null;
+      const view = optView || camera.viewport();
+      const camZoom = camera.snapshot().zoom || 1;
+      if (!view || camZoom < 1.85) return null;
+      const sx = leftInset + (view.w - leftInset) / 2;
+      const sy = topInset + (view.h - topInset - bottomInset) / 2;
+      const wx = (sx - view.tx) / view.k;
+      const wy = (sy - view.ty) / view.k;
+      const M = (payload.theme || global.NEXT_THEME).map;
+      for (const row of evalResult.plateRows || []) {
+        const pl = row.plate;
+        const b = pl.bounds;
+        if (!b || wx < b[0] || wx > b[2] || wy < b[1] || wy > b[3]) continue;
+        const rings = plateRings.get(pl.id);
+        if (!rings?.length || !pointInRings(wx, wy, rings)) continue;
+        if (pl.clipId) {
+          const cRings = clipRings.get(pl.clipId);
+          if (cRings?.length && !pointInRings(wx, wy, cRings)) continue;
+        }
+        return {
+          row,
+          color: plateFill(row, state, M, evalResult) || M.districtFill,
+          k: view.k,
+        };
+      }
+      return null;
+    }
+
     function render(payload) {
       lastPayload = payload;
       const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0, selectedStation = '' } = payload;
@@ -1502,10 +1630,15 @@
       if (state.macroOpen) renderMacro(state, M);
       else if (state.layers?.commute && state.layout === 'radial' && evalResult.dest1) renderRadial(state, evalResult, M, leftInset);
       else renderGeo(state, evalResult, M, leftInset, selectedStation, topInset, bottomInset);
+      if (typeof viewportHook === 'function') viewportHook(viewportCenterPlate(payload));
       return legendMarkup(state, evalResult, M);
     }
 
-    return { render, camera, project, world, effectiveFill, priceGrade, UNIT_CUTS };
+    return {
+      render, camera, project, world, effectiveFill, priceGrade, UNIT_CUTS,
+      viewportCenterPlate,
+      setViewportHook: fn => { viewportHook = typeof fn === 'function' ? fn : null; },
+    };
   }
 
   global.createNextMap = createNextMap;
