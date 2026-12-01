@@ -40,7 +40,10 @@ test('build_web.cjs outputs clean dist/ bundle with PWA manifest, offline-fallba
     assert.match(sw, new RegExp(`sz-rent-atlas-${res.versionHash}`));
 
     const meta = JSON.parse(fs.readFileSync(path.join(tmpDir, 'meta.json'), 'utf8'));
+    const rel = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'sources', 'changelog.json'), 'utf8'));
     assert.equal(meta.version, res.versionHash);
+    assert.equal(meta.appVersion, rel.current);
+    assert.equal(meta.releaseDate, rel.date);
     assert.ok(meta.plateCount >= 95);
     assert.ok(meta.gzipBytes > 0 && meta.gzipBytes < meta.rawBytes);
 
