@@ -20,6 +20,15 @@
   const MODE_LABEL = { rail: '地铁', bus: '公交', drive: '驾车' };
   const fmtDist = m => m < 1000 ? `${Math.round(m)}m` : `${(m / 1000).toFixed(1)}km`;
 
+  const fmtTrendBadge = (val, kind = 'yoy', showFlat = false) => {
+    if (val == null || !Number.isFinite(val)) return '';
+    const prefix = kind === 'mom' ? '月' : '年';
+    if (Math.abs(val) < 0.5) return showFlat ? `${prefix}基本持平` : '';
+    const dir = val > 0 ? '涨' : '跌';
+    const num = Math.abs(val) >= 10 ? Math.round(Math.abs(val)) : Number(Math.abs(val).toFixed(1));
+    return `${prefix}${dir}${num}%`;
+  };
+
   const STAR_SVG = filled => filled
     ? `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="m8 1.6 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.4l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>`
     : `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m8 1.9 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.1l-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>`;
@@ -45,30 +54,150 @@
     const map = global.createNextMap($('#nx-svg'), atlas, engine, timing, esc);
     const evIcons = global.NextEventIcons;
 
+    // 租客母语默认值：首次打开（本地无历史会话且 URL 未显式指定时）默认按「35㎡」+「早高峰」
+    let hasSavedSession = false;
+    try { hasSavedSession = Boolean(global.localStorage?.getItem('shenzhen-rent-atlas.v3.session')); } catch {}
     const qs = new URLSearchParams(global.location?.search || '');
-    if (qs.get('work')) state.work = qs.get('work');
+    if (!hasSavedSession) {
+      if (!qs.has('sqm')) state.sqm = 35;
+      if (!qs.has('peak')) state.peak = true;
+    }
+
+    if (qs.get('work')) { state.work = qs.get('work'); state.layers.commute = true; }
+    if (['rail', 'bus', 'drive'].includes(qs.get('mode'))) state.mode = qs.get('mode');
+    if (qs.get('peak') === '1') state.peak = true;
+    else if (qs.get('peak') === '0') state.peak = false;
+    if (Number(qs.get('limit')) >= 15 && Number(qs.get('limit')) <= 90) state.limit = Number(qs.get('limit'));
+    if (qs.has('sqm')) state.sqm = Math.max(0, Number(qs.get('sqm')) || 0);
+    if (Number(qs.get('budget')) > 0) state.budget = Number(qs.get('budget'));
+    if (['balanced', 'commute', 'value', 'quality'].includes(qs.get('profile'))) store.setProfile(qs.get('profile'));
+    if (qs.get('noise') === '1') state.layers.noiseCorridors = true;
     if (qs.get('plate')) state.selectedPlateId = qs.get('plate');
     if (qs.get('layout') === 'radial') { state.layout = 'radial'; state.layers.commute = true; state.fillLayer = 'commute'; }
     if (qs.get('fill')) { state.fillLayer = qs.get('fill'); state.layers[qs.get('fill')] = true; }
+    if (qs.get('track') === 'affordable') { state.housingTrack = 'affordable'; state.fillLayer = 'affordable'; state.layers.affordable = true; }
 
     let sideTab = qs.get('tab') === 'pk' ? 'pk' : 'top';
     let mobTab = ['map', 'top', 'pk'].includes(qs.get('mobtab')) ? qs.get('mobtab') : 'map';
     let sideCollapsed = false;
     let condOpen = false;
-    let weightsOpen = false;
+    let browseSort = 'hot';
     let pkRoomMetric = 'dims';
     let roomFormPlateId = '';
+    let roomFormPrefill = null;
     let editingRoomId = '';
+    let selectedStation = '';
+    let searchIntent = 'auto'; // 'auto' | 'work' | 'plate'
     let evalResult = null;
     let microCamera = null;
     let toastTimer = 0;
+    let resultFreshPulse = false;
+    let hoveredListPlateId = '';
+    let userPickedWlTab = false;
+    let affIntroDismissed = false;
+    try { affIntroDismissed = global.localStorage?.getItem('shenzhen-rent-atlas.v15.affIntroDismissed') === '1'; } catch {}
 
     const PK_COLORS = ['#1d7a46', '#007aff', '#c4820a', '#7c4dff', '#d14933', '#14848c'];
+    const HOT_PLATE_ORDER = [
+      'p-pingzhou', 'p-xixiang', 'p-fanshen', 'p-lingzhi', 'p-baozhong', 'p-bihai', 'p-gushu',
+      'p-liuxian', 'p-xilicenter', 'p-univtown', 'p-baishizhou', 'p-nantougucheng', 'p-taoyuan', 'p-nanyou', 'p-houhai', 'p-gaoxinyuan',
+      'p-hongshan', 'p-minzhi', 'p-shangmeilin', 'p-xiameilin', 'p-shawei', 'p-jingtian', 'p-chegongmiao', 'p-bantian',
+    ];
+    const HOT_PLATE_RANK = new Map(HOT_PLATE_ORDER.map((id, idx) => [id, idx]));
+    const amapMarkerUrl = (coord, name) => `https://uri.amap.com/marker?${new URLSearchParams({ position: `${coord[0]},${coord[1]}`, name: name || '深圳', coordinate: 'gaode', callnative: '0' })}`;
+    const qqMarkerUrl = (coord, name, addr = '深圳') => `https://apis.map.qq.com/uri/v1/marker?marker=${encodeURIComponent(`coord:${coord[1]},${coord[0]};title:${name || '深圳'};addr:${addr}`)}&referer=sz-rent-atlas`;
+
+    // 预建站点 -> 地铁线路列表与坐标索引（支持左键/触屏点击近景地铁站弹出轻量卡片）
+    const stationLinesIndex = new Map();
+    for (const m of atlas.metro || []) {
+      const ln = String(m.id || '').replace(/号线$/, '');
+      for (const st of m.s || []) {
+        if (!stationLinesIndex.has(st)) stationLinesIndex.set(st, []);
+        const arr = stationLinesIndex.get(st);
+        if (!arr.includes(ln)) arr.push(ln);
+      }
+    }
+    const stationCoordByName = new Map((atlas.stations || []).map(s => [s[0], s[3]]));
+
+    function nearestPlateForStation(stName) {
+      const exact = atlas.plates.find(pl => pl.station === stName);
+      if (exact) return exact;
+      const coord = stationCoordByName.get(stName) || engine.nodes?.get(stName)?.coord;
+      if (!coord) return null;
+      let best = null, bestD = Infinity;
+      for (const pl of atlas.plates) {
+        if (!pl.coord) continue;
+        const d = Math.hypot((pl.coord[0] - coord[0]) * 102700, (pl.coord[1] - coord[1]) * 110850);
+        if (d < bestD) { bestD = d; best = pl; }
+      }
+      return bestD <= 2500 ? best : null;
+    }
 
     const isMobile = () => (global.innerWidth || 1200) < 900;
     const currentLeftInset = () => (isMobile() || sideCollapsed) ? 0 : 370;
     const shortDest = name => String(name || '').replace(/板块$/, '');
+    const cleanCopy = s => String(s ?? '').replace(/本板块/g, '本片区').replace(/板块/g, '片区');
     const isCurDest = (...names) => !!evalResult?.dest1 && names.some(n => n && (evalResult.dest1.name === n || shortDest(evalResult.dest1.name) === shortDest(n)));
+    const fmtPriceMain = row => (row?.estMonthly ? `约${money(row.estMonthly)}/月` : `${row.plate.unitPrice}元/㎡`);
+    const fmtPlateHintPrice = pl => (state.sqm > 0 && pl.unitPrice ? `约${money(pl.unitPrice * state.sqm)}/月` : `${pl.unitPrice}元/㎡`);
+    const premiumText = pr => {
+      if (!pr || pr.status !== 'premium') return '';
+      return pr.kind === 'peer'
+        ? `比同通勤片区贵约 ${money(pr.extra)}/月`
+        : `近热门商圈溢价约 ${money(pr.extra)}/月`;
+    };
+
+    const hCard = $('#nx-hover'), stageEl = $('#nx-stage'), svgEl = $('#nx-svg');
+    let lastHover = '';
+    function hideHover() {
+      if (hCard) hCard.hidden = true;
+      lastHover = '';
+    }
+    function setListHoverPlate(plateId) {
+      const next = plateId || '';
+      if (hoveredListPlateId === next) return;
+      if (typeof svgEl?.querySelectorAll !== 'function') { hoveredListPlateId = next; return; }
+      if (hoveredListPlateId) {
+        svgEl.querySelectorAll(`.plate-shape[data-plate="${hoveredListPlateId}"], .nx-pill[data-plate="${hoveredListPlateId}"]`)
+          .forEach(el => el.classList.remove('is-hover-link'));
+      }
+      hoveredListPlateId = next;
+      if (next) {
+        svgEl.querySelectorAll(`.plate-shape[data-plate="${next}"], .nx-pill[data-plate="${next}"]`)
+          .forEach(el => el.classList.add('is-hover-link'));
+      }
+    }
+
+    function currentMapInsets() {
+      const leftInset = currentLeftInset();
+      if (!isMobile()) return { leftInset, topInset: 0, bottomInset: 0 };
+      const stageRect = stageEl?.getBoundingClientRect();
+      const stageTop = stageRect?.top || 0;
+      const stageH = stageRect?.height || 640;
+      const topSheet = $('#nx-sheet');
+      let topInset = 184;
+      if (topSheet && mobTab === 'map') {
+        const sr = topSheet.getBoundingClientRect();
+        if (sr.height > 0) topInset = Math.ceil(sr.bottom - stageTop) + 8;
+      }
+      let bottomInset = 76;
+      const drawerEl = $('#nx-mobile-sheet');
+      if (drawerEl && !drawerEl.hidden) {
+        const dr = drawerEl.getBoundingClientRect();
+        if (dr.height > 0) bottomInset = Math.ceil(stageTop + stageH - dr.top) + 8;
+        else bottomInset = Math.round(stageH * 0.48) + 12;
+      } else {
+        const btmEl = $('#nx-map-bottom');
+        const br = btmEl?.getBoundingClientRect();
+        if (br && br.height > 0) bottomInset = Math.ceil(stageTop + stageH - br.top) + 8;
+      }
+      return { leftInset, topInset, bottomInset };
+    }
+
+    function renderMapNow() {
+      if (!evalResult) return '';
+      return map.render({ state, evalResult, store, theme, ...currentMapInsets(), selectedStation });
+    }
 
     function showToast(msg) {
       const el = $('#nx-toast');
@@ -88,56 +217,100 @@
       }
     }
 
+    function updateSearchModeUi() {
+      const hasWork = Boolean(evalResult?.dest1);
+      const isWorkMode = !hasWork || searchIntent === 'work';
+      const inp = $('#nx-omni-input');
+      const box = $('#nx-search-box');
+      if (inp) {
+        inp.placeholder = isWorkMode
+          ? (hasWork ? '搜新上班地：公司、园区或地铁站' : '搜公司、园区或地铁站（设为上班地）')
+          : '搜居住片区看详情（或输入地点换上班地）';
+      }
+      if (box) box.classList.toggle('is-work-mode', isWorkMode);
+    }
+
+    function promptWorkSelect() {
+      if (!isMobile() && sideCollapsed) {
+        sideCollapsed = false;
+        renderSheets();
+      }
+      searchIntent = 'work';
+      updateSearchModeUi();
+      const emptyBox = $('#nx-work-empty');
+      if (emptyBox && !emptyBox.hidden) {
+        emptyBox.classList.remove('is-pulse');
+        void emptyBox.offsetWidth;
+        emptyBox.classList.add('is-pulse');
+        setTimeout(() => emptyBox.classList.remove('is-pulse'), 900);
+      }
+      const inp = $('#nx-omni-input');
+      if (inp) {
+        inp.focus();
+        closePopovers('nx-omni-pop');
+        renderOmniPop(inp.value);
+      }
+    }
+
     $('#nx-dest-options').innerHTML = atlas.destinations.map(d => `<option value="${esc(d.name)}"></option>`).join('');
     $('#nx-quick-dests').innerHTML = engine.QUICK_DESTS.map(n => `<button type="button" data-set-work="${esc(n)}">${esc(n)}</button>`).join('');
 
     function renderOmniPop(query = '') {
       const q = query.trim();
       const pop = $('#nx-omni-pop');
+      const hasWork = Boolean(evalResult?.dest1);
+      const isWorkMode = !hasWork || searchIntent === 'work';
+
       if (!q) {
         const hotPlates = ['p-pingzhou', 'p-liuxian', 'p-lingzhi', 'p-baozhong', 'p-hongshan', 'p-shawei']
           .map(id => engine.plateById.get(id)).filter(Boolean);
-        pop.innerHTML = `<div class="nx-omni-sec">热门办公地 / 枢纽</div>
-          <div class="nx-omni-quick">${engine.QUICK_DESTS.map(n => `<button type="button" data-set-work="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-          <div class="nx-omni-sec">热门居住片区</div>
-          <ul class="nx-omni-list">${hotPlates.map(pl => `<li><button type="button" class="nx-omni-main" data-pick-plate="${esc(pl.id)}"><span>${esc(pl.name)}</span><small>${esc(pl.district + ' · ' + pl.unitPrice + '元/㎡')}</small></button></li>`).join('')}</ul>`;
+        const workBlock = `<div class="nx-omni-sec">${hasWork ? '更换上班地（热门园区 / 枢纽）' : '热门上班地 / 园区（点击即设）'}</div>
+          <div class="nx-omni-quick">${engine.QUICK_DESTS.map(n => `<button type="button" data-set-work="${esc(n)}">${esc(n)}</button>`).join('')}</div>`;
+        const plateBlock = `<div class="nx-omni-sec">热门居住片区（点击看该片区）</div>
+          <ul class="nx-omni-list">${hotPlates.map(pl => `<li>
+            <button type="button" class="nx-omni-main" data-pick-plate="${esc(pl.id)}"><span>${esc(pl.name)}</span><small>${esc(pl.district + ' · ' + fmtPlateHintPrice(pl))}</small></button>
+            <button type="button" class="nx-omni-go" data-set-work="${esc(pl.name + '板块')}">设为上班地</button>
+          </li>`).join('')}</ul>`;
+        pop.innerHTML = isWorkMode ? (workBlock + plateBlock) : (plateBlock + workBlock);
         pop.hidden = false;
         return;
       }
+
       const destHits = engine.searchDestinations(q, 8);
-      const plateHits = atlas.plates.filter(pl => pl.name.includes(q) || pl.streetName.includes(q)).slice(0, 5);
-      const sections = [];
-      if (destHits.length) {
-        sections.push(`<div class="nx-omni-sec">设为通勤目的地</div><ul class="nx-omni-list">${destHits.map(d => `<li>
-          <button type="button" class="nx-omni-main" data-set-work="${esc(d.name)}"><span>${esc(d.name)}</span><small>${esc([d.district, d.kind].filter(Boolean).join(' · '))}</small></button>
-        </li>`).join('')}</ul>`);
-      }
-      if (plateHits.length) {
-        sections.push(`<div class="nx-omni-sec">直达片区</div><ul class="nx-omni-list">${plateHits.map(pl => `<li>
-          <button type="button" class="nx-omni-main" data-pick-plate="${esc(pl.id)}"><span>${esc(pl.name)}</span><small>${esc(pl.district + ' · ' + pl.unitPrice + '元/㎡')}</small></button>
-          <button type="button" class="nx-omni-go" data-set-work="${esc(pl.name + '板块')}">设目的地</button>
-        </li>`).join('')}</ul>`);
-      }
+      const plateHits = atlas.plates.filter(pl => pl.name.includes(q) || pl.streetName.includes(q)).slice(0, 6);
+      const plateSec = plateHits.length
+        ? `<div class="nx-omni-sec">看该片区（不改当前上班地）</div><ul class="nx-omni-list">${plateHits.map(pl => `<li>
+            <button type="button" class="nx-omni-main" data-pick-plate="${esc(pl.id)}"><span>${esc(pl.name)}</span><small>${esc(pl.district + ' · ' + fmtPlateHintPrice(pl))}</small></button>
+            <button type="button" class="nx-omni-go" data-set-work="${esc(pl.name + '板块')}">设为上班地</button>
+          </li>`).join('')}</ul>`
+        : '';
+      const workSec = destHits.length
+        ? `<div class="nx-omni-sec">设为上班地</div><ul class="nx-omni-list">${destHits.map(d => `<li>
+            <button type="button" class="nx-omni-main" data-set-work="${esc(d.name)}"><span>${esc(d.name)}</span><small>${esc([d.district, d.kind].filter(Boolean).join(' · '))}</small></button>
+            <button type="button" class="nx-omni-go" data-set-work="${esc(d.name)}">设为上班地</button>
+          </li>`).join('')}</ul>`
+        : '';
+
+      const sections = isWorkMode ? [workSec, plateSec].filter(Boolean) : [plateSec, workSec].filter(Boolean);
       pop.innerHTML = sections.join('') || `<div class="nx-omni-sec">未匹配到「${esc(q)}」</div>`;
       pop.hidden = false;
     }
 
-    const FILL_NAMES = { score: '推荐', rent: '租金', commute: '通勤', trend: '涨跌', premium: '溢价', density: '人口' };
+    function currentAdvView() {
+      if (state.housingTrack === 'affordable') return '';
+      if (state.macroOpen) return 'macro';
+      if (evalResult?.dest1 && state.layout === 'radial' && state.layers?.commute) return 'radial';
+      if (['trend', 'premium', 'density'].includes(state.fillLayer)) return state.fillLayer;
+      return '';
+    }
 
     function renderMorePopover() {
       const L = state.layers || {};
-      const mf = state.mapFilter || { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true };
       const isAff = state.housingTrack === 'affordable';
-      const extraDataKeys = isAff ? [] : ['trend', 'premium', 'density'].filter(k => L[k]);
-      const hiddenRefCount = ['hub', 'mall', 'transit', 'terrain', 'neutralEvents', 'majorAlerts'].filter(k => mf[k] === false).length;
-      const overlayCount = extraDataKeys.length + (L.facilities ? 1 : 0) + (L.risks ? 1 : 0) + (!isAff && L.affordable ? 1 : 0) + (state.macroOpen ? 1 : 0);
-      $('#nx-more-dot').hidden = (overlayCount === 0 && hiddenRefCount === 0);
-
-      const fillPool = ['score', 'rent', 'commute', ...extraDataKeys];
-      const fillSwitchHtml = (!isAff && !state.macroOpen && extraDataKeys.length > 0)
-        ? `<div class="nx-chip-sub" style="margin-top:2px"><span style="font-size:10.5px;color:var(--muted);align-self:center;margin-right:2px">地图底色</span>` +
-          fillPool.map(k => `<button type="button" data-fill-layer="${k}" aria-pressed="${state.fillLayer === k}">${FILL_NAMES[k] || k}</button>`).join('') + `</div>`
-        : '';
+      const hasWork = Boolean(evalResult?.dest1);
+      const adv = currentAdvView();
+      const overlayCount = (L.facilities ? 1 : 0) + (L.risks ? 1 : 0) + (L.noiseCorridors ? 1 : 0) + (!isAff && L.affordable ? 1 : 0) + (adv ? 1 : 0);
+      $('#nx-more-dot').hidden = overlayCount === 0;
 
       const facSub = L.facilities
         ? `<div class="nx-chip-sub"><button type="button" data-fac-filter="" aria-pressed="${!state.facFilter}">全部配套</button>` +
@@ -151,65 +324,72 @@
 
       $('#nx-more-pop').innerHTML = `
         <div class="nx-pop-title">
-          <span>图层与地图显示</span>
-          <div class="nx-pop-presets">
-            <button type="button" class="nx-link-quiet" data-map-preset="minimal">极简</button>
-            <button type="button" class="nx-link-quiet" data-reset-more>默认</button>
-          </div>
+          <span>图层与视角</span>
+          <button type="button" class="nx-link-quiet" data-reset-more>恢复默认</button>
         </div>
-        ${!isAff ? `<div class="nx-pop-sec">
-          <div class="nx-pop-sec-head"><span>片区情况叠加</span><small>可多选组合</small></div>
-          <div class="nx-chip-group">
-            <button type="button" data-toggle-overlay="trend" aria-pressed="${!!L.trend}">租金涨跌</button>
-            <button type="button" data-toggle-overlay="premium" aria-pressed="${!!L.premium}">捡漏/高溢价</button>
-            <button type="button" data-toggle-overlay="density" aria-pressed="${!!L.density}">街道人口密度</button>
-            <button type="button" class="is-risk" data-map-filter="majorAlerts" aria-pressed="${mf.majorAlerts !== false}">价格异动 !</button>
-            <button type="button" data-toggle-macro aria-pressed="${state.macroOpen}">各区均价总览</button>
-          </div>
-          ${fillSwitchHtml}
-        </div>` : ''}
         <div class="nx-pop-sec">
-          <div class="nx-pop-sec-head"><span>利好与负面点位</span><small>展开分类筛选</small></div>
+          <div class="nx-pop-sec-head"><span>地图叠加标记</span><small>可多选</small></div>
           <div class="nx-chip-group">
-            <button type="button" data-toggle-overlay="facilities" aria-pressed="${!!L.facilities}">核验配套</button>
-            <button type="button" class="is-risk" data-toggle-overlay="risks" aria-pressed="${!!L.risks}">负面/避坑</button>
+            <button type="button" data-toggle-overlay="facilities" aria-pressed="${!!L.facilities}">周边配套</button>
+            <button type="button" class="is-risk" data-toggle-overlay="risks" aria-pressed="${!!L.risks}">避坑点位</button>
+            <button type="button" class="is-risk" data-toggle-overlay="noiseCorridors" aria-pressed="${!!L.noiseCorridors}">高架噪声带</button>
             ${!isAff ? `<button type="button" data-toggle-overlay="affordable" aria-pressed="${!!L.affordable}">叠看保租房</button>` : ''}
           </div>
           ${facSub}${riskSub}
         </div>
-        <div class="nx-pop-sec">
-          <div class="nx-pop-sec-head"><span>地图参照物</span><small>点击显隐</small></div>
+        ${!isAff ? `<div class="nx-pop-sec">
+          <div class="nx-pop-sec-head"><span>进阶分析视角</span><small>单选 · 再点还原</small></div>
           <div class="nx-chip-group">
-            <button type="button" data-map-filter="hub" aria-pressed="${mf.hub !== false}">办公园区</button>
-            <button type="button" data-map-filter="mall" aria-pressed="${mf.mall !== false}">商圈商场</button>
-            <button type="button" data-map-filter="transit" aria-pressed="${mf.transit !== false}">交通枢纽</button>
-            <button type="button" data-map-filter="terrain" aria-pressed="${mf.terrain !== false}">山体水库</button>
-            <button type="button" data-map-filter="neutralEvents" aria-pressed="${mf.neutralEvents !== false}">外迁走廊</button>
+            <button type="button" data-adv-view="trend" aria-pressed="${adv === 'trend'}">租金涨跌</button>
+            <button type="button" data-adv-view="premium" aria-pressed="${adv === 'premium'}">捡漏与溢价</button>
+            <button type="button" data-adv-view="density" aria-pressed="${adv === 'density'}">街道人口密度</button>
+            <button type="button" data-adv-view="macro" aria-pressed="${adv === 'macro'}">各区均价总览</button>
+            ${hasWork ? `<button type="button" data-adv-view="radial" aria-pressed="${adv === 'radial'}">时间靶图</button>` : ''}
           </div>
-        </div>`;
+        </div>` : ''}`;
+    }
+
+    function syncWeightsBox() {
+      const box = $('#nx-weights-box');
+      if (!box) return;
+      const nw = engine.normalizedWeights(state.weights);
+      const pct = k => Math.round(nw[k] * 100);
+      if (!box.children.length) {
+        box.innerHTML = store.WEIGHT_KEYS.map(k =>
+          `<label class="nx-w-row"><span>${esc(engine.FIT_NAMES[k])}</span><input type="range" min="0" max="70" step="5" value="${state.weights[k] ?? 20}" data-weight="${k}"><strong data-weight-pct="${k}">${pct(k)}%</strong></label>`
+        ).join('');
+      } else {
+        for (const k of store.WEIGHT_KEYS) {
+          const inp = box.querySelector(`[data-weight="${k}"]`);
+          const lbl = box.querySelector(`[data-weight-pct="${k}"]`);
+          if (inp && document.activeElement !== inp) inp.value = String(state.weights[k] ?? 20);
+          if (lbl) lbl.textContent = `${pct(k)}%`;
+        }
+      }
+      const modeEl = $('#nx-weight-mode');
+      if (modeEl) {
+        const curProf = store.PROFILES.find(p => p.id === state.profile);
+        modeEl.textContent = curProf ? curProf.name : '自定义权重';
+      }
     }
 
     function syncControls() {
-      const hasWork = !!evalResult.dest1;
-      $('#nx-quick-row').hidden = hasWork;
+      const hasWork = Boolean(evalResult.dest1);
+      $('#nx-work-empty').hidden = hasWork;
+      $('#nx-work-pinned').hidden = !hasWork;
+      if (hasWork) $('#nx-work-pinned-name').textContent = shortDest(evalResult.dest1.name);
+      updateSearchModeUi();
+
       $('#nx-cond-bar').hidden = false;
       $('#nx-cond-panel').hidden = !condOpen;
       $('#nx-cond-trigger').setAttribute('aria-expanded', String(condOpen));
-      $('#nx-cond-toggle-mob').setAttribute('aria-expanded', String(condOpen));
-
-      const workTag = $('#nx-work-tag');
-      if (hasWork) {
-        workTag.hidden = false;
-        workTag.innerHTML = `<span>${esc(shortDest(evalResult.dest1.name))}</span><button type="button" data-clear-work aria-label="清除目的地">×</button>`;
-      } else {
-        workTag.hidden = true;
-      }
 
       const sumChips = [];
       const modeLabel = MODE_LABEL[state.mode] || '地铁';
-      sumChips.push(`<b class="nx-cs-mode">${esc(modeLabel + (state.peak ? '·早高峰' : ''))}</b>`);
+      sumChips.push(`<b class="nx-cs-mode">${esc(modeLabel + (state.peak ? '·早高峰' : '·平时'))}</b>`);
       sumChips.push(`<span>≤${state.limit}分</span>`);
       if (state.sqm > 0) sumChips.push(`<span>${state.sqm}㎡</span>`);
+      else sumChips.push(`<span>按单价</span>`);
       if (state.budget > 0) sumChips.push(`<span>≤¥${state.budget}</span>`);
       if (state.work2) sumChips.push(`<span>+备选地</span>`);
       $('#nx-cond-summary').innerHTML = sumChips.join('<i class="nx-cs-dot">·</i>');
@@ -222,35 +402,56 @@
       $('#nx-limit2-input').value = state.limit2 || '';
 
       $$('#nx-sqm-chips [data-sqm-quick]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.sqmQuick) === (state.sqm || 0))));
+      $$('#nx-budget-chips [data-budget-quick]').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.budgetQuick) === (state.budget || 0))));
       $$('#nx-mode-seg [data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mode)));
       $$('#nx-peak-seg [data-peak]').forEach(b => b.setAttribute('aria-pressed', String((b.dataset.peak === '1') === !!state.peak)));
       $$('#nx-track-seg [data-track]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.track === state.housingTrack)));
+      syncWeightsBox();
 
       const isAff = state.housingTrack === 'affordable';
+      const applyBtn = $('#nx-cond-apply');
+      if (applyBtn) {
+        if (isAff) {
+          const affCnt = (evalResult.affordableRows || []).length;
+          applyBtn.textContent = `查看 ${affCnt} 个保租房项目`;
+        } else if (hasWork) {
+          const cnt = (evalResult.eligiblePlates || []).length;
+          applyBtn.textContent = cnt > 0 ? `查看 ${cnt} 个推荐片区` : '当前 0 个符合 · 调宽条件';
+        } else {
+          applyBtn.textContent = '完成并看全城参考';
+        }
+      }
+      const deskTopTab = $('#nx-side-tabs [data-side-tab="top"]');
+      if (deskTopTab) deskTopTab.textContent = isAff ? '保租房项目' : '推荐片区';
+      const mobTopSpan = $('#nx-mobile-tabs [data-mob-tab="top"] span');
+      if (mobTopSpan) mobTopSpan.textContent = isAff ? '保租房' : '推荐';
+
       $('#nx-view-seg').hidden = isAff;
       $('#nx-aff-seg').hidden = !isAff;
+      const effFill = typeof map.effectiveFill === 'function' ? map.effectiveFill(state, evalResult) : state.fillLayer;
+      const isRadial = hasWork && !isAff && !state.macroOpen && state.layout === 'radial' && !!state.layers?.commute;
       if (!isAff) {
         $$('#nx-view-seg [data-fill-layer]').forEach(b => {
-          b.setAttribute('aria-pressed', String(!state.macroOpen && state.fillLayer === b.dataset.fillLayer));
+          const fl = b.dataset.fillLayer;
+          const locked = !hasWork && (fl === 'score' || fl === 'commute');
+          b.classList.toggle('is-locked', locked);
+          b.title = locked ? '先选定上班地，即可解锁推荐分与早高峰通勤' : '';
+          b.setAttribute('aria-pressed', String(!locked && !state.macroOpen && !isRadial && effFill === fl));
         });
       } else {
         const all = evalResult.affordableRows || [];
         const cAct = all.filter(r => r.project.phase === 'active').length;
         const cRec = all.filter(r => r.project.phase === 'recent').length;
         const cUp = all.filter(r => r.project.phase === 'upcoming').length;
+        const mob = isMobile();
         $('#nx-aff-seg').innerHTML = [
-          ['', `全部 ${all.length}`],
-          ['active', `申请中 ${cAct}`],
-          ['recent', `往期 ${cRec}`],
-          ['upcoming', `在建 ${cUp}`],
+          ['', mob ? `全${all.length}` : `全部 ${all.length}`],
+          ['active', mob ? `申请${cAct}` : `申请中 ${cAct}`],
+          ['recent', mob ? `往期${cRec}` : `往期 ${cRec}`],
+          ['upcoming', mob ? `在建${cUp}` : `在建 ${cUp}`],
         ].map(([k, l]) => `<button type="button" data-aff-filter="${k}" aria-pressed="${state.affFilter === k}">${l}</button>`).join('') +
-          `<button type="button" data-toggle-overlay="commute" aria-pressed="${!!state.layers?.commute}">叠看通勤</button>`;
+          `<button type="button" data-toggle-overlay="commute" aria-pressed="${!!state.layers?.commute}">${mob ? '通勤' : '叠看通勤'}</button>`;
       }
-
-      const radialBtn = $('#nx-radial-btn');
-      const canRadial = hasWork && !isAff && !state.macroOpen;
-      radialBtn.hidden = !canRadial;
-      radialBtn.setAttribute('aria-pressed', String(canRadial && state.layout === 'radial' && !!state.layers?.commute));
 
       const subRow = $('#nx-sub-row');
       if (state.macroOpen) {
@@ -258,15 +459,25 @@
         subRow.innerHTML = items.map(([k, l]) => `<button type="button" data-macro="${k}" aria-pressed="${state.macroMetric === k}">${l}</button>`).join('') +
           `<button type="button" data-close-macro>返回片区</button>`;
         subRow.hidden = false;
-      } else if (!isAff && (state.layers?.trend || state.fillLayer === 'trend')) {
-        subRow.innerHTML = `<button type="button" data-trend-kind="yoy" aria-pressed="${state.trendKind === 'yoy'}">近一年同比</button>` +
-          `<button type="button" data-trend-kind="mom" aria-pressed="${state.trendKind === 'mom'}">近一月环比</button>`;
+      } else if (isRadial) {
+        subRow.innerHTML = `<span class="nx-sub-hint">时间靶图（按通勤分钟排布）</span><button type="button" data-close-radial>切回地理地图</button>`;
+        subRow.hidden = false;
+      } else if (!isAff && effFill === 'trend') {
+        subRow.innerHTML = `<button type="button" data-trend-kind="yoy" aria-pressed="${state.trendKind === 'yoy'}">近一年涨跌</button>` +
+          `<button type="button" data-trend-kind="mom" aria-pressed="${state.trendKind === 'mom'}">近一月涨跌</button>` +
+          `<button type="button" data-exit-adv>返回默认</button>`;
+        subRow.hidden = false;
+      } else if (!isAff && effFill === 'premium') {
+        subRow.innerHTML = `<span class="nx-sub-hint">捡漏与溢价视角</span><button type="button" data-exit-adv>返回默认</button>`;
+        subRow.hidden = false;
+      } else if (!isAff && effFill === 'density') {
+        subRow.innerHTML = `<span class="nx-sub-hint">街道人口密度视角</span><button type="button" data-exit-adv>返回默认</button>`;
         subRow.hidden = false;
       } else {
         subRow.hidden = true;
       }
 
-      $('#nx-zoom-box').hidden = canRadial && state.layout === 'radial' && !!state.layers?.commute;
+      $('#nx-zoom-box').hidden = isRadial;
 
       const pkCount = (evalResult.scoredRooms?.length || 0) + store.savedEntries().filter(e => e.saved).length;
       $('#nx-pk-count').textContent = String(pkCount);
@@ -278,19 +489,166 @@
     }
 
     function renderTopView() {
-      const nw = engine.normalizedWeights(state.weights);
-      const pct = k => Math.round(nw[k] * 100);
+      // 保租房专场：左右完全同步，左侧列表直接展示政府保租房项目清单（绝不混排市场房片区）
+      if (state.housingTrack === 'affordable') {
+        const all = evalResult.affordableRows || [];
+        const phaseOrd = { active: 0, recent: 1, upcoming: 2 };
+        const filtered = all
+          .filter(r => !state.affFilter || r.project.phase === state.affFilter)
+          .sort((a, b) =>
+            (phaseOrd[a.project.phase] ?? 9) - (phaseOrd[b.project.phase] ?? 9) ||
+            ((a.route?.minutes ?? 999) - (b.route?.minutes ?? 999)) ||
+            ((b.project.units ?? 0) - (a.project.units ?? 0))
+          );
+        const cAct = all.filter(r => r.project.phase === 'active').length;
+        const cRec = all.filter(r => r.project.phase === 'recent').length;
+        const cUp = all.filter(r => r.project.phase === 'upcoming').length;
+        const filterBtns = [
+          ['', `全部 ${all.length}`],
+          ['active', `申请中 ${cAct}`],
+          ['recent', `往期 ${cRec}`],
+          ['upcoming', `在建 ${cUp}`],
+        ].map(([k, l]) => `<button type="button" data-aff-filter="${k}" aria-pressed="${state.affFilter === k}">${l}</button>`).join('');
+
+        const rowsHtml = filtered.length
+          ? `<div class="nx-place-list">${filtered.map(r => {
+              const p = r.project;
+              const isSel = state.selectedAffId === p.id;
+              const pCls = p.phase === 'active' ? 'is-active' : p.phase === 'upcoming' ? 'is-upcoming' : 'is-recent';
+              const priceTxt = r.estMonthly ? `约${money(r.estMonthly)}/月` : (p.unitPrice ? `${p.unitPrice}元/㎡` : '按官方批次定价');
+              const commTxt = p.multiDistrict ? '多区分散配租' : (r.route ? `${r.route.minutes}分` : `${p.station}站`);
+              const metaBits = [
+                `<span class="nx-pr-price">${esc(priceTxt)}</span>`,
+                `<span class="nx-pr-dot">·</span><span>${esc(p.unitsText)}</span>`,
+                `<span class="nx-pr-dot">·</span><span>${esc(commTxt)}</span>`,
+                `<span class="nx-pr-dot">·</span><span class="nx-pr-why">${esc(p.audience)}</span>`,
+              ];
+              return `<article class="nx-place-row${isSel ? ' is-sel' : ''}" data-aff="${esc(p.id)}" role="button" tabindex="0">
+                <div class="nx-pr-top">
+                  <div class="nx-pr-left">
+                    <span class="nx-pr-name">${esc(p.shortName)}</span>
+                    <span class="nx-pr-sub">${esc(p.district.replace(/区$/, ''))}</span>
+                  </div>
+                  <span class="nx-aff-phase ${pCls}">${esc(p.phaseLabel)}</span>
+                </div>
+                <div class="nx-pr-bottom" style="padding-left:0">
+                  <div class="nx-pr-meta">${metaBits.join('')}</div>
+                </div>
+              </article>`;
+            }).join('')}</div>`
+          : `<p class="nx-sub-note" style="padding:18px 14px">当前阶段暂无保租房项目。</p>`;
+
+        const affIntroHtml = !affIntroDismissed
+          ? `<div class="nx-aff-intro" role="note">
+              <span>政府保障性租赁住房，租金约市场 6 折，需满足社保与无房条件</span>
+              <button type="button" class="nx-aff-intro-close" data-dismiss-aff-intro>知道了</button>
+            </div>`
+          : '';
+
+        $('#nx-top-view').innerHTML = `
+          ${affIntroHtml}
+          <div class="nx-prof-strip">
+            <div class="nx-prof-tabs" role="group" aria-label="保租房阶段筛选">${filterBtns}</div>
+          </div>
+          <div class="nx-list-caption">
+            <span>政府保租房共 ${filtered.length} 个项目（与市场房独立）</span>
+            ${!evalResult.dest1 ? `<button type="button" class="nx-link-quiet" data-prompt-work>设上班地算通勤</button>` : ''}
+          </div>
+          ${rowsHtml}`;
+        return;
+      }
+
+      const hasWork = Boolean(evalResult.dest1);
       const list = evalResult.eligiblePlates || [];
+
+      // 未设上班地态：回归「从上班地开始」，绝不把远郊低价区自动排成全城 #1–#3 推荐！
+      if (!hasWork) {
+        const sorted = [...list];
+        if (browseSort === 'cheap') {
+          sorted.sort((a, b) => (a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999));
+        } else if (browseSort === 'drop') {
+          sorted.sort((a, b) => (a.trend?.yoy ?? 999) - (b.trend?.yoy ?? 999));
+        } else {
+          sorted.sort((a, b) =>
+            (HOT_PLATE_RANK.has(a.plate.id) ? HOT_PLATE_RANK.get(a.plate.id) : 999) -
+            (HOT_PLATE_RANK.has(b.plate.id) ? HOT_PLATE_RANK.get(b.plate.id) : 999) ||
+            (b.plate.lines?.length || 0) - (a.plate.lines?.length || 0) ||
+            (a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999)
+          );
+        }
+        const sortTabs = [
+          ['hot', '热门片区'],
+          ['cheap', '低价优先'],
+          ['drop', '降幅优先'],
+        ].map(([k, l]) => `<button type="button" data-browse-sort="${k}" aria-pressed="${browseSort === k}">${l}</button>`).join('');
+
+        const rowsHtml = sorted.length
+          ? `<div class="nx-place-list">${sorted.slice(0, 50).map(r => {
+              const saved = store.isSaved(r.plate.id);
+              const isSel = r.plate.id === state.selectedPlateId;
+              const priceText = fmtPriceMain(r);
+              const lineText = r.plate.lines?.length ? `${r.plate.lines.slice(0, 2).join('/')}号线` : '无地铁直达';
+              const tv = state.trendKind === 'mom' ? r.trend?.mom : r.trend?.yoy;
+              const tLabel = fmtTrendBadge(tv, state.trendKind);
+              let deltaHtml = '';
+              if (tLabel) {
+                const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
+                deltaHtml = `<span class="nx-pr-delta ${cls}">${esc(tLabel)}</span>`;
+              }
+              const metaBits = [
+                r.estMonthly ? `<span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>` : '',
+                `<span>${esc(lineText)}</span>`,
+                deltaHtml,
+              ].filter(Boolean).join('<span class="nx-pr-dot">·</span>');
+              return `<article class="nx-place-row${isSel ? ' is-sel' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
+                <div class="nx-pr-top">
+                  <div class="nx-pr-left">
+                    <span class="nx-pr-name">${esc(r.plate.name)}</span>
+                    <span class="nx-pr-sub">${esc(r.plate.district.replace(/区$/, ''))}</span>
+                  </div>
+                  <span class="nx-pr-price" style="font-size:14px">${esc(priceText)}</span>
+                </div>
+                <div class="nx-pr-bottom" style="padding-left:0">
+                  <div class="nx-pr-meta">${metaBits}</div>
+                  <button type="button" class="nx-star-btn" data-toggle-save="${esc(r.plate.id)}" data-save-name="${esc(r.plate.name + '片区')}" aria-pressed="${saved}" aria-label="${saved ? '取消收藏' : '收藏片区'}">${STAR_SVG(saved)}</button>
+                </div>
+              </article>`;
+            }).join('')}</div>`
+          : `<p class="nx-sub-note" style="padding:18px 14px">当前预算条件下暂无符合片区，可适当放宽预算上限。</p>`;
+
+        const captionText = state.sqm > 0
+          ? `全深圳 ${state.sqm}㎡ 估月租浏览（${sorted.length} 个片区）`
+          : `全深圳参考单价浏览（${sorted.length} 个片区）`;
+
+        $('#nx-top-view').innerHTML = `
+          <div class="nx-prof-strip">
+            <div class="nx-prof-tabs" role="group" aria-label="浏览排序">${sortTabs}</div>
+          </div>
+          <div class="nx-list-caption">
+            <span>${esc(captionText)}</span>
+            <button type="button" class="nx-filter-toggle" data-toggle-opp aria-pressed="${!!state.oppOnly}">只看可捡漏</button>
+          </div>
+          ${rowsHtml}`;
+        return;
+      }
 
       const profTabs = store.PROFILES.map(p =>
         `<button type="button" data-profile="${esc(p.id)}" aria-pressed="${state.profile === p.id}">${esc(p.short)}</button>`
       ).join('');
 
-      const weightsHtml = weightsOpen
-        ? `<div class="nx-weights-drawer">${store.WEIGHT_KEYS.map(k =>
-            `<label class="nx-w-row"><span>${esc(engine.FIT_NAMES[k])}</span><input type="range" min="0" max="70" step="5" value="${state.weights[k] ?? 20}" data-weight="${k}"><strong>${pct(k)}%</strong></label>`
-          ).join('')}</div>`
-        : '';
+      const modeTag = (MODE_LABEL[state.mode] || '地铁') + (state.peak ? '·早高峰' : '·平时') + ` ≤${state.limit}分`;
+      const topTargetChips = list.slice(0, 3).map((r, idx) => {
+        const shortN = String(r.plate.name || '').split('·')[0];
+        return `<button type="button" class="nx-res-chip${idx === 0 ? ' is-top1' : ''}" data-pick-plate="${esc(r.plate.id)}" title="点击飞入查看 ${esc(r.plate.name)}"><i>#${idx + 1}</i><span>${esc(shortN)}</span><small>${r.fit.total}分</small></button>`;
+      }).join('');
+      const bannerHtml = `<section class="nx-result-banner${resultFreshPulse ? ' is-fresh' : ''}" aria-live="polite">
+        <div class="nx-res-head">
+          <div>${list.length ? `为你找到 <strong>${list.length} 个</strong>可住片区` : `当前条件 <strong>0 个</strong>符合片区`}</div>
+          <span>${esc(modeTag)}</span>
+        </div>
+        ${topTargetChips ? `<div class="nx-res-targets">${topTargetChips}</div>` : `<div class="nx-sub-note">可点上方条件栏放宽通勤上限或预算</div>`}
+      </section>`;
+      resultFreshPulse = false;
 
       const rowsHtml = list.length
         ? `<div class="nx-place-list">${list.slice(0, 45).map((r, i) => {
@@ -298,27 +656,34 @@
             const scCls = sc >= 75 ? '' : sc >= 60 ? ' mid' : ' low';
             const saved = store.isSaved(r.plate.id);
             const isSel = r.plate.id === state.selectedPlateId;
-            const priceText = r.estMonthly ? `约 ${money(r.estMonthly)}/月` : `${r.plate.unitPrice}元/㎡`;
+            const isTop3 = i < 3;
+            const isTop1 = i === 0;
+            const priceText = fmtPriceMain(r);
             const commText = r.route ? `${r.route.minutes}分` : (r.plate.lines?.length ? `${r.plate.lines.slice(0, 2).join('/')}号线` : '');
 
-            // 近期租金涨跌提示（克制行内数字色阶）
+            // 近期租金涨跌与显著异动合并去重：暴涨/大跌时用单条「年暴涨25.4% / 年大跌X%」替代常规涨跌，杜绝重复与右侧截字
             const tv = state.trendKind === 'mom' ? r.trend?.mom : r.trend?.yoy;
-            let deltaHtml = '';
-            if (tv != null && Math.abs(tv) >= 0.5) {
-              const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
-              const arrow = tv > 0 ? '↑' : '↓';
-              deltaHtml = `<span class="nx-pr-delta ${cls}" title="${state.trendKind === 'mom' ? '近一月环比' : '近一年同比'}">${arrow}${Number(Math.abs(tv).toFixed(1))}%</span>`;
-            }
-
-            // 溢价 / 捡漏 / 显著异动行内提示（优先级：暴涨大跌异动 > 同程高溢价 > 可捡漏 > 普通亮点）
+            const tLabel = fmtTrendBadge(tv, state.trendKind);
             const topAlert = r.alerts?.find(a => a.priority >= 2) || null;
+            const isAlertTrend = Boolean(topAlert && (topAlert.level === 'surge' || topAlert.level === 'drop'));
+            let deltaHtml = '';
             let sigHtml = '';
-            if (topAlert && (topAlert.level === 'surge' || topAlert.level === 'drop')) {
-              sigHtml = `<span class="nx-pr-sig ${topAlert.level === 'surge' ? 'warm' : 'good'}">${esc(topAlert.short)}</span>`;
-            } else if (r.premium?.status === 'premium') {
-              sigHtml = `<span class="nx-pr-sig warm">溢价¥${Math.round(r.premium.extra)}</span>`;
-            } else if (r.arbitrage?.status === 'opportunity') {
-              sigHtml = `<span class="nx-pr-sig good">可捡漏</span>`;
+            if (isAlertTrend) {
+              const rawNum = String(topAlert.short || '').match(/(\d+(?:\.\d+)?%)/)?.[1] || '';
+              const merged = topAlert.level === 'surge'
+                ? (rawNum ? `年暴涨${rawNum}` : topAlert.short)
+                : (rawNum ? `年大跌${rawNum}` : topAlert.short);
+              sigHtml = `<span class="nx-pr-sig ${topAlert.level === 'surge' ? 'warm' : 'good'}">${esc(merged)}</span>`;
+            } else {
+              if (tLabel) {
+                const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
+                deltaHtml = `<span class="nx-pr-delta ${cls}">${esc(tLabel)}</span>`;
+              }
+              if (r.premium?.status === 'premium') {
+                sigHtml = `<span class="nx-pr-sig warm">偏贵约¥${Math.round(r.premium.extra)}</span>`;
+              } else if (r.arbitrage?.status === 'opportunity') {
+                sigHtml = `<span class="nx-pr-sig good">可捡漏</span>`;
+              }
             }
 
             let whyClean = String(r.fit.topReason || '');
@@ -326,19 +691,20 @@
             whyClean = whyClean.replace(/[↘◆✓]\s*/gu, '').replace(/可捡漏/g, '').replace(/^·\s*|\s*·$/g, '').trim();
 
             const metaBits = [`<span class="nx-pr-price">${esc(priceText)}</span>`];
-            if (deltaHtml) metaBits.push(deltaHtml);
             if (commText) metaBits.push(`<span class="nx-pr-dot">·</span><span>${esc(commText)}</span>`);
+            if (deltaHtml) metaBits.push(`<span class="nx-pr-dot">·</span>${deltaHtml}`);
             if (sigHtml) metaBits.push(`<span class="nx-pr-dot">·</span>${sigHtml}`);
-            else if (whyClean && whyClean !== commText) metaBits.push(`<span class="nx-pr-dot">·</span><span class="nx-pr-why">${esc(whyClean)}</span>`);
+            else if (r.estMonthly) metaBits.push(`<span class="nx-pr-dot">·</span><span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>`);
+            else if (!deltaHtml && whyClean && whyClean !== commText) metaBits.push(`<span class="nx-pr-dot">·</span><span class="nx-pr-why">${esc(whyClean)}</span>`);
 
-            return `<article class="nx-place-row${isSel ? ' is-sel' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
+            return `<article class="nx-place-row${isTop3 ? ' is-top3' : ''}${isTop1 ? ' is-top1' : ''}${isSel ? ' is-sel' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
               <div class="nx-pr-top">
                 <div class="nx-pr-left">
-                  <span class="nx-pr-rank${i < 3 ? ' top3' : ''}">${String(i + 1).padStart(2, '0')}</span>
+                  <span class="nx-pr-rank${isTop3 ? ' top3' : ''}${isTop1 ? ' top1' : ''}">${isTop3 ? '#' + (i + 1) : String(i + 1).padStart(2, '0')}</span>
                   <span class="nx-pr-name">${esc(r.plate.name)}</span>
                   <span class="nx-pr-sub">${esc(r.plate.district.replace(/区$/, ''))}</span>
                 </div>
-                <span class="nx-pr-score${scCls}">${sc}<small>分</small></span>
+                <span class="nx-pr-score${scCls}${isTop3 ? ' is-top3' : ''}">${sc}<small>分</small></span>
               </div>
               <div class="nx-pr-bottom">
                 <div class="nx-pr-meta">${metaBits.join('')}</div>
@@ -349,30 +715,389 @@
         : `<p class="nx-sub-note" style="padding:18px 14px">当前筛选条件下暂无符合片区，可适当放宽预算或通勤上限。</p>`;
 
       $('#nx-top-view').innerHTML = `
+        ${bannerHtml}
         <div class="nx-prof-strip">
           <div class="nx-prof-tabs" role="group" aria-label="排序偏好">${profTabs}</div>
-          <button type="button" class="nx-link-quiet" data-toggle-weights>${weightsOpen ? '收起权重' : '调权重'}</button>
         </div>
-        ${weightsHtml}
         <div class="nx-list-caption">
-          <span>符合条件 ${list.length} 个片区</span>
-          <div style="display:flex;align-items:center;gap:6px">
-            <button type="button" class="nx-filter-toggle" data-toggle-opp aria-pressed="${!!state.oppOnly}">只看可捡漏</button>
-            ${!evalResult.dest1 ? `<button type="button" class="nx-link-quiet" data-prompt-work>设终点</button>` : ''}
-          </div>
+          <span>${isMobile() ? '点击片区查看详情与路线' : '悬停定位地图 · 点击查看详情'}</span>
+          <button type="button" class="nx-filter-toggle" data-toggle-opp aria-pressed="${!!state.oppOnly}">只看可捡漏</button>
         </div>
         ${rowsHtml}`;
+    }
+
+    function getPkComparePayload(kind) {
+      const flagLabelById = new Map(store.RED_FLAGS.map(f => [f.id, f.label]));
+      const shortLbl = s => String(s || '').replace(/片区$/, '').split('·')[0];
+      const condBits = [];
+      if (evalResult?.dest1) condBits.push(`上班地：${shortDest(evalResult.dest1.name)}`);
+      condBits.push(`${MODE_LABEL[state.mode] || '地铁'}${state.peak ? '早高峰' : '平时'}`);
+      if (state.sqm > 0) condBits.push(`${state.sqm}㎡`);
+      const subtitle = condBits.join(' · ');
+
+      if (kind === 'rooms') {
+        const pkList = (evalResult?.scoredRooms || []).slice(0, 4);
+        if (pkList.length < 2) return null;
+        return {
+          kind: 'rooms',
+          title: `实地看房真实成本对比（${pkList.length} 套）`,
+          subtitle,
+          items: pkList.map((rm, idx) => {
+            const firstTok = String(rm.title || '').trim().split(/\s+/)[0] || rm.title;
+            const shortName = firstTok.length >= 2 ? firstTok.slice(0, 8) : String(rm.title || '').slice(0, 8);
+            return {
+              rank: idx + 1,
+              fullName: rm.title,
+              short: shortName,
+              color: PK_COLORS[idx % PK_COLORS.length],
+              summary: `综合 ${rm.total}分 · 月全成本 ${money(rm.trueMonthly)}（标价${money(rm.baseRent)}${rm.hiddenMonthly > 0 ? `+杂费${money(rm.hiddenMonthly)}` : '零杂费'}）${rm.commuteMin != null ? ` · 通勤${rm.commuteMin}分` : ''}`,
+              sub: [
+                rm.redFlags.length ? `硬伤：${rm.redFlags.map(id => flagLabelById.get(id) || id).join('、')}` : '零红灯硬伤',
+                rm.starsAvg != null ? `现场均星 ${rm.starsAvg}★` : '',
+                rm.note ? `备忘：${rm.note}` : '',
+              ].filter(Boolean).join(' · '),
+            };
+          }),
+          rows: [
+            { label: '综合实测', higher: true, vals: pkList.map(r => r.total), texts: pkList.map(r => `${r.total}分`) },
+            { label: '月全成本', higher: false, vals: pkList.map(r => r.trueMonthly), texts: pkList.map(r => money(r.trueMonthly)) },
+            { label: '隐形杂费', higher: false, vals: pkList.map(r => r.hiddenMonthly), texts: pkList.map(r => r.hiddenMonthly > 0 ? `+¥${r.hiddenMonthly}` : '¥0'), warnFn: v => v >= 300 },
+            { label: '通勤估时', higher: false, vals: pkList.map(r => r.commuteMin ?? NaN), texts: pkList.map(r => r.commuteMin != null ? `${r.commuteMin}分` : '—') },
+            { label: '红灯硬伤', higher: false, vals: pkList.map(r => r.redFlags.length), texts: pkList.map(r => r.redFlags.length ? `${r.redFlags.length}项` : '0项'), warnFn: v => v > 0 },
+            { label: '现场均星', higher: true, vals: pkList.map(r => r.starsAvg ?? NaN), texts: pkList.map(r => r.starsAvg != null ? `${r.starsAvg}★` : '未评') },
+          ],
+          cheapest: [...pkList].sort((a, b) => a.trueMonthly - b.trueMonthly)[0],
+        };
+      }
+
+      const pkRows = store.savedEntries().map(e => evalResult?.plateRowById.get(e.id)).filter(Boolean).slice(0, 4);
+      if (pkRows.length < 2) return null;
+      return {
+        kind: 'plates',
+        title: `收藏片区横向对比（${pkRows.length} 个）`,
+        subtitle,
+        items: pkRows.map((r, idx) => ({
+          rank: idx + 1,
+          fullName: `${r.plate.name}（${r.plate.district.replace(/区$/, '')}）`,
+          short: shortLbl(r.plate.name),
+          color: PK_COLORS[idx % PK_COLORS.length],
+          summary: [
+            evalResult.dest1 ? `推荐 ${r.fit.total}分` : '',
+            state.sqm > 0 && r.estMonthly ? `${state.sqm}㎡估租约${money(r.estMonthly)}/月` : `${r.plate.unitPrice}元/㎡`,
+            r.route ? `通勤${r.route.minutes}分` : '',
+          ].filter(Boolean).join(' · '),
+          sub: [
+            fmtTrendBadge(r.trend?.yoy, 'yoy', true) || '',
+            r.density != null ? `人口密度${(r.density / 10000).toFixed(2)}万/km²` : '',
+            r.risks?.length ? `公开提醒 ${r.risks.length}项` : '暂无公开风险提醒',
+          ].filter(Boolean).join(' · '),
+        })),
+        rows: [
+          { label: '综合推荐', higher: true, vals: pkRows.map(r => evalResult.dest1 ? r.fit.total : NaN), texts: pkRows.map(r => evalResult.dest1 ? `${r.fit.total}分` : '未设上班地') },
+          {
+            label: state.sqm > 0 ? `${state.sqm}㎡估租` : '参考单价',
+            higher: false,
+            vals: pkRows.map(r => (state.sqm > 0 && r.estMonthly) ? r.estMonthly : (r.plate.unitPrice ?? NaN)),
+            texts: pkRows.map(r => (state.sqm > 0 && r.estMonthly) ? `约${money(r.estMonthly)}` : `${r.plate.unitPrice}/㎡`),
+          },
+          { label: '通勤时长', higher: false, vals: pkRows.map(r => r.route?.minutes ?? NaN), texts: pkRows.map(r => r.route ? `${r.route.minutes}分` : '未设上班地') },
+          { label: '近一年涨跌', higher: false, vals: pkRows.map(r => r.trend?.yoy ?? NaN), texts: pkRows.map(r => fmtTrendBadge(r.trend?.yoy, 'yoy', true) || '—'), warnFn: v => v >= 8 },
+          { label: '人口密度', higher: false, vals: pkRows.map(r => r.density ?? NaN), texts: pkRows.map(r => r.density != null ? `${(r.density / 10000).toFixed(2)}万` : '—') },
+          { label: '避坑提醒', higher: false, vals: pkRows.map(r => r.risks?.length ?? 0), texts: pkRows.map(r => r.risks?.length ? `${r.risks.length}项` : '0项'), warnFn: v => v > 0 },
+        ],
+        cheapest: null,
+      };
+    }
+
+    function buildPkSummaryText(kind) {
+      const data = getPkComparePayload(kind);
+      if (!data) return '';
+      const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+      const lines = [
+        `【租房地图 · 深圳】${data.title}（${today}）`,
+        `筛选条件：${data.subtitle}`,
+        '',
+      ];
+      for (const it of data.items) {
+        lines.push(`#${it.rank} ${it.fullName}`);
+        lines.push(`   ${it.summary}`);
+        if (it.sub) lines.push(`   ${it.sub}`);
+      }
+      if (data.kind === 'rooms' && data.items[0]) {
+        lines.push('');
+        lines.push(`结论参考：综合领先 #1 ${data.items[0].fullName}${data.cheapest ? `；月全成本最低 ${data.cheapest.title}（${money(data.cheapest.trueMonthly)}/月）` : ''}`);
+      }
+      return lines.join('\n');
+    }
+
+    async function copyPkSummary(kind) {
+      const text = buildPkSummaryText(kind);
+      if (!text) return;
+      let ok = false;
+      try {
+        if (global.navigator?.clipboard?.writeText) {
+          await global.navigator.clipboard.writeText(text);
+          ok = true;
+        }
+      } catch {}
+      if (!ok) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+          document.body.appendChild(ta);
+          ta.select();
+          ok = document.execCommand('copy');
+          ta.remove();
+        } catch {}
+      }
+      showToast(ok ? '已复制对比摘要，可直接发微信讨论' : '当前环境暂不支持自动复制');
+    }
+
+    function renderPkCompareCanvas(kind) {
+      const data = getPkComparePayload(kind);
+      if (!data) return null;
+      const W = 720, P = 28, CW = W - P * 2;
+      const rowH = 38, headH = 38;
+      const tableH = headH + data.rows.length * rowH;
+      const itemH = 66, itemGap = 10;
+      const itemsH = data.items.length * itemH + Math.max(0, data.items.length - 1) * itemGap;
+      const H = 152 + tableH + 22 + itemsH + 54;
+      const scale = 2;
+      const canvas = document.createElement('canvas');
+      canvas.width = W * scale;
+      canvas.height = H * scale;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.scale(scale, scale);
+
+      const FONT = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+      const roundRect = (x, y, w, h, r) => {
+        ctx.beginPath();
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      };
+      const fitText = (str, maxW) => {
+        const s = String(str || '');
+        if (ctx.measureText(s).width <= maxW) return s;
+        let out = s;
+        while (out.length > 1 && ctx.measureText(out + '…').width > maxW) out = out.slice(0, -1);
+        return out + '…';
+      };
+
+      // 暖羊皮纸画布 + 纸感主卡片
+      ctx.fillStyle = '#ebe0c5';
+      ctx.fillRect(0, 0, W, H);
+      roundRect(P, P, CW, H - P * 2, 18);
+      ctx.fillStyle = '#fffdf8';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(89, 72, 52, 0.16)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // 顶部品牌窗边徽标 + 标题 + 日期
+      const ix = P + 22, iy = P + 22;
+      roundRect(ix, iy, 30, 30, 8);
+      ctx.fillStyle = '#357443';
+      ctx.fill();
+      ctx.fillStyle = '#f5e9cb';
+      ctx.beginPath();
+      ctx.arc(ix + 15, iy + 15, 9, Math.PI, 0);
+      ctx.lineTo(ix + 24, iy + 23);
+      ctx.lineTo(ix + 6, iy + 23);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#e8b856';
+      ctx.beginPath();
+      ctx.arc(ix + 18, iy + 13, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fffdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ix + 5, iy + 23);
+      ctx.lineTo(ix + 25, iy + 23);
+      ctx.stroke();
+
+      ctx.fillStyle = '#1d1b18';
+      ctx.font = `700 18px ${FONT}`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(data.title, ix + 40, iy + 15);
+
+      const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+      ctx.fillStyle = '#857b6b';
+      ctx.font = `500 12px ${FONT}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(`租房地图 · 深圳  ${today}`, P + CW - 22, iy + 15);
+      ctx.textAlign = 'left';
+
+      // 条件条胶囊
+      const subY = iy + 42;
+      roundRect(ix, subY, CW - 44, 30, 9);
+      ctx.fillStyle = 'rgba(29, 122, 70, 0.085)';
+      ctx.fill();
+      ctx.fillStyle = '#1d7a46';
+      ctx.font = `600 12.5px ${FONT}`;
+      ctx.fillText(fitText(data.subtitle, CW - 68), ix + 12, subY + 15.5);
+
+      // 对比矩阵表
+      const tx = ix, ty = subY + 42, tw = CW - 44;
+      const lblW = 104;
+      const colW = (tw - lblW) / data.items.length;
+      roundRect(tx, ty, tw, tableH, 11);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(89, 72, 52, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // 表头底
+      ctx.save();
+      roundRect(tx, ty, tw, tableH, 11);
+      ctx.clip();
+      ctx.fillStyle = '#f6f1e4';
+      ctx.fillRect(tx, ty, tw, headH);
+      ctx.fillStyle = '#7a7060';
+      ctx.font = `600 12px ${FONT}`;
+      ctx.fillText('对比项', tx + 14, ty + headH / 2);
+
+      data.items.forEach((it, idx) => {
+        const cx = tx + lblW + idx * colW + colW / 2;
+        ctx.font = `700 12.5px ${FONT}`;
+        const label = fitText(it.short, colW - 24);
+        const lw = ctx.measureText(label).width;
+        ctx.fillStyle = it.color;
+        ctx.beginPath();
+        ctx.arc(cx - lw / 2 - 4, ty + headH / 2, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#1d1b18';
+        ctx.textAlign = 'center';
+        ctx.fillText(label, cx + 6, ty + headH / 2);
+      });
+      ctx.textAlign = 'left';
+
+      // 数据行
+      data.rows.forEach((spec, rIdx) => {
+        const ry = ty + headH + rIdx * rowH;
+        if (rIdx % 2 === 1) {
+          ctx.fillStyle = 'rgba(235, 224, 197, 0.24)';
+          ctx.fillRect(tx, ry, tw, rowH);
+        }
+        ctx.strokeStyle = 'rgba(89, 72, 52, 0.09)';
+        ctx.beginPath();
+        ctx.moveTo(tx, ry);
+        ctx.lineTo(tx + tw, ry);
+        ctx.stroke();
+
+        ctx.fillStyle = '#6f6556';
+        ctx.font = `500 12px ${FONT}`;
+        ctx.fillText(spec.label, tx + 14, ry + rowH / 2);
+
+        const nums = spec.vals.filter(Number.isFinite);
+        const best = nums.length >= 2 && spec.higher !== null
+          ? (spec.higher ? Math.max(...nums) : Math.min(...nums))
+          : null;
+        const allSame = best != null && nums.every(v => v === best);
+
+        spec.texts.forEach((txt, cIdx) => {
+          const v = spec.vals[cIdx];
+          const win = !allSame && best != null && Number.isFinite(v) && v === best;
+          const warn = spec.warnFn ? spec.warnFn(v) : false;
+          const cx = tx + lblW + cIdx * colW + colW / 2;
+          if (win) {
+            roundRect(cx - colW * 0.36, ry + 7, colW * 0.72, rowH - 14, 7);
+            ctx.fillStyle = 'rgba(29, 122, 70, 0.11)';
+            ctx.fill();
+          }
+          ctx.fillStyle = warn ? '#d14933' : (win ? '#1d7a46' : '#2e2a24');
+          ctx.font = `${win || warn ? '700' : '500'} 13px ${FONT}`;
+          ctx.textAlign = 'center';
+          ctx.fillText(fitText(txt, colW - 14), cx, ry + rowH / 2);
+        });
+        ctx.textAlign = 'left';
+      });
+      ctx.restore();
+
+      // 逐项明细卡
+      let cy = ty + tableH + 18;
+      data.items.forEach((it, idx) => {
+        roundRect(tx, cy, tw, itemH, 10);
+        ctx.fillStyle = idx === 0 ? 'rgba(204, 138, 20, 0.08)' : '#faf7f0';
+        ctx.fill();
+        ctx.strokeStyle = idx === 0 ? 'rgba(200, 138, 18, 0.28)' : 'rgba(89, 72, 52, 0.10)';
+        ctx.stroke();
+
+        // 徽章
+        roundRect(tx + 12, cy + 12, 30, 20, 6);
+        ctx.fillStyle = idx === 0 ? '#c88a12' : '#1d7a46';
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `700 11.5px ${FONT}`;
+        ctx.textAlign = 'center';
+        ctx.fillText(`#${it.rank}`, tx + 27, cy + 22.5);
+        ctx.textAlign = 'left';
+
+        ctx.fillStyle = '#1d1b18';
+        ctx.font = `700 13.5px ${FONT}`;
+        ctx.fillText(fitText(it.fullName, tw - 66), tx + 50, cy + 22.5);
+
+        ctx.fillStyle = '#3a342c';
+        ctx.font = `500 12px ${FONT}`;
+        ctx.fillText(fitText(it.summary, tw - 26), tx + 14, cy + 43);
+
+        if (it.sub) {
+          ctx.fillStyle = '#7a7060';
+          ctx.font = `500 11px ${FONT}`;
+          ctx.fillText(fitText(it.sub, tw - 26), tx + 14, cy + 57);
+        }
+        cy += itemH + itemGap;
+      });
+
+      // 底部水印落款
+      ctx.fillStyle = '#8b806e';
+      ctx.font = `500 11px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('由「租房地图 · 深圳」纯本地离线生成 · 中立参考，不含中介推广', W / 2, H - P - 14);
+      return canvas;
+    }
+
+    function exportPkCompareImage(kind) {
+      const canvas = renderPkCompareCanvas(kind);
+      if (!canvas) { showToast('需满 2 项才可生成对比长图'); return; }
+      const dateStr = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+      const filename = `深圳租房${kind === 'rooms' ? '看房实测' : '收藏片区'}对比-${dateStr}.png`;
+      const triggerDl = href => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(blob => {
+          if (!blob) { triggerDl(canvas.toDataURL('image/png')); return; }
+          const url = URL.createObjectURL(blob);
+          triggerDl(url);
+          setTimeout(() => URL.revokeObjectURL(url), 1200);
+        }, 'image/png');
+      } else {
+        triggerDl(canvas.toDataURL('image/png'));
+      }
+      showToast('已生成对比长图 PNG，可直接发微信讨论');
     }
 
     function renderPkView() {
       const scoredRooms = evalResult.scoredRooms || [];
       const entries = store.savedEntries();
-      const activeTab = state.wlTab === 'plates' ? 'plates' : 'rooms';
+      const savedEntriesOnly = entries.filter(e => e.saved);
+      const activeTab = userPickedWlTab
+        ? (state.wlTab === 'plates' ? 'plates' : 'rooms')
+        : (scoredRooms.length === 0 && savedEntriesOnly.length > 0 ? 'plates' : (state.wlTab === 'plates' ? 'plates' : 'rooms'));
       const flagLabelById = new Map(store.RED_FLAGS.map(f => [f.id, f.label]));
-
-      const plateOpts = [...atlas.plates]
-        .sort((a, b) => a.district.localeCompare(b.district, 'zh-CN') || a.name.localeCompare(b.name, 'zh-CN'))
-        .map(p => `<option value="${esc(p.id)}"${p.id === (state.selectedPlateId || evalResult.topPlates?.[0]?.plate.id) ? ' selected' : ''}>${esc(p.district.replace(/区$/, '') + ' · ' + p.name)}</option>`).join('');
 
       const shortLbl = s => String(s || '').replace(/片区$/, '').split('·')[0];
       const bestVal = (vals, higher = true) => {
@@ -419,11 +1144,31 @@
         </div>`;
       }).join('');
 
+      // 优先展示「未跑盘收藏片区 -> 其他收藏片区 -> 当前推荐 Top 3 -> 热门片区」一键快记胶囊（彻底淘汰 117 项原生下拉框）
+      const visitedPlateIds = new Set(scoredRooms.map(r => r.plateId).filter(Boolean));
+      const quickIds = [];
+      const pushQuick = id => {
+        if (!id || quickIds.includes(id) || !engine.plateById.has(id) || quickIds.length >= 5) return;
+        quickIds.push(id);
+      };
+      for (const e of savedEntriesOnly) { if (!visitedPlateIds.has(e.id)) pushQuick(e.id); }
+      for (const e of savedEntriesOnly) pushQuick(e.id);
+      if (state.selectedPlateId) pushQuick(state.selectedPlateId);
+      for (const r of (evalResult.topPlates || []).slice(0, 3)) pushQuick(r.plate.id);
+      for (const id of ['p-liuxian', 'p-pingzhou', 'p-baozhong', 'p-hongshan']) pushQuick(id);
+
       let body = '';
       if (activeTab === 'rooms') {
-        const addBar = `<div class="nx-pk-add">
-          <select class="nx-select" data-pk-plate-select style="flex:1 1 auto;width:0;min-width:0">${plateOpts}</select>
-          <button type="button" class="nx-btn-dark" style="flex:0 0 auto;height:34px;padding:0 12px;font-size:12px" data-pk-add-room>记一套房</button>
+        const quickChipsHtml = quickIds.map(id => {
+          const pl = engine.plateById.get(id);
+          return `<button type="button" class="nx-pk-quick-chip" data-pk-add-room="${esc(pl.id)}">+ ${esc(shortLbl(pl.name))}</button>`;
+        }).join('');
+        const addBar = `<div class="nx-pk-quick-box">
+          <div class="nx-pk-search-wrap">
+            <input type="text" class="nx-pk-search-inp" data-pk-plate-search autocomplete="off" placeholder="搜片区快记一套房（如 留仙洞 / 坪洲）">
+            <div class="nx-pk-search-pop" data-pk-search-pop hidden></div>
+          </div>
+          <div class="nx-pk-quick-chips"><span class="nx-pk-quick-lbl">快记：</span>${quickChipsHtml}</div>
         </div>`;
 
         let roomPkBoard = '';
@@ -434,10 +1179,9 @@
             short: rm.title.length > 5 ? rm.title.slice(0, 5) : rm.title,
             plateId: rm.plateId || '',
           }));
-          const minCost = Math.min(...pkList.map(r => r.trueMonthly));
           const matrixHtml = buildSpecMatrix(pkItems, [
             { label: '综合实测', higher: true, vals: pkList.map(r => r.total), texts: pkList.map(r => `${r.total}分`) },
-            { label: '月全成本', higher: false, vals: pkList.map(r => r.trueMonthly), texts: pkList.map(r => r.trueMonthly === minCost ? money(r.trueMonthly) : `${money(r.trueMonthly)}`) },
+            { label: '月全成本', higher: false, vals: pkList.map(r => r.trueMonthly), texts: pkList.map(r => money(r.trueMonthly)) },
             { label: '隐形杂费', higher: false, vals: pkList.map(r => r.hiddenMonthly), texts: pkList.map(r => r.hiddenMonthly > 0 ? `+¥${r.hiddenMonthly}` : '¥0'), warnFn: v => v >= 300 },
             { label: '通勤估时', higher: false, vals: pkList.map(r => r.commuteMin ?? NaN), texts: pkList.map(r => r.commuteMin != null ? `${r.commuteMin}分` : '—') },
             { label: '红灯硬伤', higher: false, vals: pkList.map(r => r.redFlags.length), texts: pkList.map(r => r.redFlags.length ? `${r.redFlags.length}项` : '0项'), warnFn: v => v > 0 },
@@ -457,14 +1201,21 @@
               }));
           roomPkBoard = `<section class="nx-pk-board">
             <div class="nx-pk-board-head">
-              <strong>房源横向指标 PK（前 ${pkList.length} 套）</strong>
+              <strong>房源横向对比（前 ${pkList.length} 套）</strong>
               <div class="nx-seg nx-seg-sm" role="group" aria-label="房源对比维度">
                 <button type="button" data-pk-room-metric="dims" aria-pressed="${pkRoomMetric === 'dims'}">四维分</button>
                 <button type="button" data-pk-room-metric="stars" aria-pressed="${pkRoomMetric === 'stars'}">6项实测</button>
               </div>
             </div>
             ${matrixHtml}
-            <div class="nx-pk-bars">${buildBarGroups(pkItems, groups)}</div>
+            <div class="nx-pk-share-bar">
+              <button type="button" class="nx-pk-share-btn" data-copy-pk="rooms">复制对比摘要</button>
+              <button type="button" class="nx-pk-share-btn" data-export-pk-img="rooms">存对比长图 PNG</button>
+            </div>
+            <details class="nx-pk-bars-fold">
+              <summary><span>展开${pkRoomMetric === 'stars' ? '6项实测星级' : '四维分'}指标条明细</span><small>按需展开</small></summary>
+              <div class="nx-pk-bars">${buildBarGroups(pkItems, groups)}</div>
+            </details>
           </section>`;
         }
 
@@ -488,7 +1239,7 @@
               return `<article class="nx-pk-row${i === 0 ? ' is-top' : ''}">
                 <div class="nx-pr-top">
                   <div class="nx-pr-left">
-                    <span class="nx-pr-rank${i === 0 ? ' top3' : ''}">#${i + 1}</span>
+                    <span class="nx-pr-rank${i === 0 ? ' top3 top1' : ''}">#${i + 1}</span>
                     ${colorDot}
                     <span class="nx-pr-name">${esc(rm.title)}</span>
                   </div>
@@ -510,14 +1261,26 @@
                 </div>
               </article>`;
             }).join('')
-          : `<p class="nx-sub-note" style="padding:18px 14px">看房时记录月租、物业、网费、水电性质与现场红灯项，记满 2 套自动展开真成本与 6 项实测指标条横向 PK。</p>`;
+          : `<p class="nx-sub-note" style="padding:18px 14px">点上方片区胶囊 5 秒记一套看过的房（只填小区、月租、水电即可算真成本），记满 2 套自动生成横向对比与微信分享长图。</p>`;
         const oneHint = scoredRooms.length === 1
-          ? `<div class="nx-pk-tip">再记录 1 套看过的房，即可自动生成「真成本 + 四维分 + 6项实测星级」并排横评表</div>`
+          ? `<div class="nx-pk-tip">再记 1 套看过的房，即可解锁「真实月全成本并排对比」与一键导出分享长图</div>`
           : '';
         body = addBar + roomPkBoard + oneHint + listHtml;
       } else {
         const savedPairs = entries.map(e => ({ entry: e, row: evalResult.plateRowById.get(e.id) || null }));
         const pkRows = savedPairs.filter(x => x.row).map(x => x.row).slice(0, 4);
+        const totalSaved = savedPairs.filter(x => x.entry.saved).length;
+        const visitedSaved = savedPairs.filter(x => x.entry.saved && x.row?.rooms?.length > 0).length;
+        const tripBarHtml = totalSaved > 0
+          ? `<div class="nx-trip-bar">
+              <div class="nx-trip-head">
+                <span>周末跑盘进度：已实地看 <strong>${visitedSaved} / ${totalSaved}</strong> 个片区</span>
+                <small>${visitedSaved < totalSaved ? `还有 ${totalSaved - visitedSaved} 个待看` : '已全部实地看过'}</small>
+              </div>
+              <div class="nx-trip-track"><div class="nx-trip-fill" style="width:${Math.round((visitedSaved / totalSaved) * 100)}%"></div></div>
+            </div>`
+          : '';
+
         let platePkBoard = '';
         if (pkRows.length >= 2) {
           const pkItems = pkRows.map(r => ({
@@ -526,15 +1289,15 @@
             plateId: r.plate.id,
           }));
           const matrixHtml = buildSpecMatrix(pkItems, [
-            { label: '综合推荐', higher: true, vals: pkRows.map(r => r.fit.total), texts: pkRows.map(r => `${r.fit.total}分`) },
+            { label: '综合推荐', higher: true, vals: pkRows.map(r => r.fit.total), texts: pkRows.map(r => evalResult.dest1 ? `${r.fit.total}分` : '未设上班地') },
             {
               label: state.sqm > 0 ? `${state.sqm}㎡估租` : '参考单价',
               higher: false,
               vals: pkRows.map(r => (state.sqm > 0 && r.estMonthly) ? r.estMonthly : (r.plate.unitPrice ?? NaN)),
-              texts: pkRows.map(r => (state.sqm > 0 && r.estMonthly) ? money(r.estMonthly) : `${r.plate.unitPrice}/㎡`),
+              texts: pkRows.map(r => (state.sqm > 0 && r.estMonthly) ? `约${money(r.estMonthly)}` : `${r.plate.unitPrice}/㎡`),
             },
-            { label: '通勤时长', higher: false, vals: pkRows.map(r => r.route?.minutes ?? NaN), texts: pkRows.map(r => r.route ? `${r.route.minutes}分` : '未设终点') },
-            { label: '近一年同比', higher: false, vals: pkRows.map(r => r.trend?.yoy ?? NaN), texts: pkRows.map(r => r.trend?.yoy != null ? `${r.trend.yoy > 0 ? '+' : ''}${r.trend.yoy}%` : '—'), warnFn: v => v >= 8 },
+            { label: '通勤时长', higher: false, vals: pkRows.map(r => r.route?.minutes ?? NaN), texts: pkRows.map(r => r.route ? `${r.route.minutes}分` : '未设上班地') },
+            { label: '近一年涨跌', higher: false, vals: pkRows.map(r => r.trend?.yoy ?? NaN), texts: pkRows.map(r => fmtTrendBadge(r.trend?.yoy, 'yoy', true) || '—'), warnFn: v => v >= 8 },
             { label: '人口密度', higher: false, vals: pkRows.map(r => r.density ?? NaN), texts: pkRows.map(r => r.density != null ? `${(r.density / 10000).toFixed(2)}万` : '—') },
             { label: '避坑提醒', higher: false, vals: pkRows.map(r => r.risks?.length ?? 0), texts: pkRows.map(r => r.risks?.length ? `${r.risks.length}项` : '0项'), warnFn: v => v > 0 },
           ]);
@@ -551,19 +1314,29 @@
           }));
           platePkBoard = `<section class="nx-pk-board">
             <div class="nx-pk-board-head">
-              <strong>收藏片区横向指标 PK（${pkRows.length} 个）</strong>
+              <strong>收藏片区横向对比（${pkRows.length} 个）</strong>
               <span class="nx-sub-note">点片区名可定位</span>
             </div>
             ${matrixHtml}
-            <div class="nx-pk-bars">${buildBarGroups(pkItems, dimGroups)}</div>
+            <div class="nx-pk-share-bar">
+              <button type="button" class="nx-pk-share-btn" data-copy-pk="plates">复制对比摘要</button>
+              <button type="button" class="nx-pk-share-btn" data-export-pk-img="plates">存对比长图 PNG</button>
+            </div>
+            <details class="nx-pk-bars-fold">
+              <summary><span>展开四维指标条明细</span><small>按需展开</small></summary>
+              <div class="nx-pk-bars">${buildBarGroups(pkItems, dimGroups)}</div>
+            </details>
           </section>`;
         }
 
         const cardsHtml = savedPairs.length
           ? savedPairs.map(({ entry: e, row }, i) => {
-              const isRef = row && state.referenceId === row.plate.id;
               const colorDot = pkRows.length >= 2 && row && i < 4 ? `<i class="nx-pk-dot" style="background:${PK_COLORS[i % PK_COLORS.length]}"></i>` : '';
-              const miniDims = row
+              const roomCnt = row?.rooms?.length || 0;
+              const statusBadge = roomCnt > 0
+                ? `<span class="nx-visit-badge is-done">已看 ${roomCnt} 套</span>`
+                : `<span class="nx-visit-badge is-todo">待实地看</span>`;
+              const miniDims = row && evalResult.dest1
                 ? `<div class="nx-mini-dims">${engine.FIT_KEYS.map(k => {
                     const v = row.fit.dimensions[k]?.score ?? 0;
                     return `<div class="nx-md-item"><div class="nx-md-top"><span>${esc(engine.FIT_NAMES[k].slice(0, 2))}</span><b>${v}</b></div><div class="nx-md-track"><i style="width:${v}%;background:${PK_COLORS[i % PK_COLORS.length]}"></i></div></div>`;
@@ -573,37 +1346,38 @@
               const metaBits = row
                 ? [
                     row.plate.district.replace(/区$/, ''),
-                    row.estMonthly ? `约${money(row.estMonthly)}/月 (${row.plate.unitPrice}/㎡)` : `${row.plate.unitPrice}元/㎡`,
+                    row.estMonthly ? `约${money(row.estMonthly)}/月 (${row.plate.unitPrice}元/㎡)` : `${row.plate.unitPrice}元/㎡`,
                     row.route ? `通勤 ${row.route.minutes}分` : '',
                     row.density != null ? `密度 ${(row.density / 10000).toFixed(2)}万` : '',
                   ].filter(Boolean).join(' · ')
                 : '已收藏记录';
               return `<div class="nx-pk-row">
                 <div class="nx-pr-top">
-                  <div class="nx-pr-left">${colorDot}<span class="nx-pr-name">${esc(e.name)}</span></div>
-                  ${row ? `<span class="nx-pr-score${scCls}">${row.fit.total}<small>分</small></span>` : ''}
+                  <div class="nx-pr-left">${colorDot}<span class="nx-pr-name">${esc(e.name)}</span>${statusBadge}</div>
+                  ${row && evalResult.dest1 ? `<span class="nx-pr-score${scCls}">${row.fit.total}<small>分</small></span>` : ''}
                 </div>
                 <div class="nx-sub-note">${esc(metaBits)}</div>
                 ${miniDims}
                 <div class="nx-pk-acts">
-                  ${row ? `<button type="button" class="nx-link-quiet" data-pick-plate="${esc(row.plate.id)}">查看片区</button>` : ''}
-                  ${row ? `<button type="button" class="nx-link-quiet${isRef ? ' is-ref-on' : ''}" data-toggle-ref="${esc(row.plate.id)}">${isRef ? '当前对比基准' : '设为地图基准'}</button>` : ''}
+                  ${row ? `<button type="button" class="nx-pk-cta-mini" data-pk-add-room="${esc(row.plate.id)}">+ 记看房</button>` : ''}
+                  ${row ? `<button type="button" class="nx-link-quiet" data-pick-plate="${esc(row.plate.id)}">看片区</button>` : ''}
                   <button type="button" class="nx-link-quiet" style="color:var(--muted)" data-toggle-save="${esc(e.id)}" data-save-name="${esc(e.name)}">${e.saved ? '移除收藏' : '重新收藏'}</button>
                 </div>
               </div>`;
             }).join('')
-          : `<p class="nx-sub-note" style="padding:18px 14px">还没有收藏片区。点击列表右侧星标收藏 2 个以上片区，即可自动生成四维指标条与核心条件横评。</p>`;
+          : `<p class="nx-sub-note" style="padding:18px 14px">还没有收藏片区。在推荐列表点星标收藏 2 个以上片区，即可自动生成周末跑盘清单与横向对比。</p>`;
         const onePlateTip = pkRows.length === 1
-          ? `<div class="nx-pk-tip">再收藏 1 个片区即可自动解锁多片区横向指标条 PK</div>`
+          ? `<div class="nx-pk-tip">再收藏 1 个片区，即可自动生成多片区横向对比与分享长图</div>`
           : '';
-        body = platePkBoard + onePlateTip + cardsHtml;
+        body = tripBarHtml + platePkBoard + onePlateTip + cardsHtml;
       }
 
-      $('#nx-pk-view').innerHTML = `
+      const pkView = $('#nx-pk-view');
+      pkView.innerHTML = `
         <div class="nx-pk-head">
           <div class="nx-seg nx-seg-sm" role="tablist">
-            <button type="button" data-wl-tab="rooms" aria-pressed="${activeTab === 'rooms'}">实地看房 ${scoredRooms.length}</button>
-            <button type="button" data-wl-tab="plates" aria-pressed="${activeTab === 'plates'}">收藏片区 ${entries.length}</button>
+            <button type="button" data-wl-tab="rooms" aria-pressed="${activeTab === 'rooms'}">已看房源 ${scoredRooms.length}</button>
+            <button type="button" data-wl-tab="plates" aria-pressed="${activeTab === 'plates'}">待看片区 ${entries.length}</button>
           </div>
           <div style="display:flex;gap:8px;align-items:center">
             <button type="button" id="nx-btn-export" class="nx-link-quiet">导出</button>
@@ -612,11 +1386,34 @@
         </div>
         ${body}`;
 
+      // 绑定片区快搜记房输入框（完全替代 117 项原生下拉框）
+      const pkSearch = pkView.querySelector('[data-pk-plate-search]');
+      const pkPop = pkView.querySelector('[data-pk-search-pop]');
+      if (pkSearch && pkPop) {
+        const renderPkSearch = q => {
+          const term = String(q || '').trim();
+          const hits = term
+            ? atlas.plates.filter(pl => pl.name.includes(term) || pl.district.includes(term) || pl.streetName.includes(term)).slice(0, 6)
+            : quickIds.map(id => engine.plateById.get(id)).filter(Boolean);
+          if (!hits.length) {
+            pkPop.innerHTML = `<div class="nx-sub-note" style="padding:6px 8px">未找到「${esc(term)}」对应片区</div>`;
+          } else {
+            pkPop.innerHTML = hits.map(pl =>
+              `<button type="button" class="nx-pk-search-item" data-pk-add-room="${esc(pl.id)}"><span>+ ${esc(pl.name)}</span><small>${esc(pl.district.replace(/区$/, ''))} · ${esc(fmtPlateHintPrice(pl))}</small></button>`
+            ).join('');
+          }
+          pkPop.hidden = false;
+        };
+        pkSearch.onfocus = () => renderPkSearch(pkSearch.value);
+        pkSearch.oninput = () => renderPkSearch(pkSearch.value);
+        pkSearch.onblur = () => setTimeout(() => { pkPop.hidden = true; }, 160);
+      }
+
       const expBtn = $('#nx-btn-export');
       if (expBtn) expBtn.onclick = () => {
         const blob = new Blob([store.exportBackup()], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob), a = document.createElement('a');
-        a.href = url; a.download = `深圳租房看房清单-${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)}.json`;
+        a.href = url; a.download = `深圳租房收藏与看房-${new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)}.json`;
         document.body.appendChild(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         store.patch({ status: '已导出 JSON 备份' });
@@ -634,22 +1431,54 @@
     function buildDetailHtml() {
       const backBtn = `<button type="button" class="nx-back-chevron" data-close-detail><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5 4.5 7 9 11.5"/></svg><span>返回</span></button>`;
 
+      // 近景地铁站轻量详情卡片（左键/触屏直接操作，零右键门槛）
+      if (selectedStation) {
+        const lines = stationLinesIndex.get(selectedStation) || [];
+        const nearPl = nearestPlateForStation(selectedStation);
+        const nearRow = nearPl ? evalResult.plateRowById.get(nearPl.id) : null;
+        const linesHtml = lines.length
+          ? `<div class="nx-station-lines">${lines.map(ln => {
+              const col = evIcons?.METRO_COLORS?.[ln] || '#2c7ea8';
+              return `<span class="nx-line-pill"><i style="background:${col}"></i>${esc(ln)}号线</span>`;
+            }).join('')}</div>`
+          : '';
+        return `<div class="nx-detail-wrap">
+          <div class="nx-detail-nav">${backBtn}<span class="nx-meta-tag">地铁站</span></div>
+          <div class="nx-detail-hero">
+            <div><h2>${esc(selectedStation)}站</h2><p class="nx-kicker">${nearPl ? esc(`${nearPl.district} · 临近${nearPl.name}片区`) : '深圳地铁站点'}</p>${linesHtml}</div>
+          </div>
+          <div class="nx-cta-row">
+            ${isCurDest(selectedStation)
+              ? `<button type="button" class="nx-btn-dark" data-clear-work>取消上班地</button>`
+              : `<button type="button" class="nx-btn-dark" data-set-work="${esc(selectedStation)}">设为上班地</button>`}
+            <button type="button" class="nx-btn-subtle" data-set-work2="${esc(selectedStation)}">设为备选地</button>
+          </div>
+          ${nearRow ? `<div class="nx-inset-group" style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <div><strong>${esc(nearRow.plate.name)}片区</strong><div class="nx-sub-note">${esc(fmtPriceMain(nearRow))}${nearRow.estMonthly ? ` · ${nearRow.plate.unitPrice}元/㎡` : ''}</div></div>
+            <button type="button" class="nx-link-quiet" data-pick-plate="${esc(nearRow.plate.id)}">看该片区</button>
+          </div>` : ''}
+        </div>`;
+      }
+
       if (state.selectedAffId) {
         const ar = evalResult.affRowById?.get(state.selectedAffId);
         if (!ar) return '';
         const p = ar.project;
         const parentPl = engine.plateById.get(p.plateId);
-        const priceVal = ar.estMonthly ? `约 ${money(ar.estMonthly)}/月` : p.unitPrice ? `${p.unitPrice}元/㎡` : '按官方批次定价';
+        const priceVal = ar.estMonthly ? `约${money(ar.estMonthly)}/月` : p.unitPrice ? `${p.unitPrice}元/㎡` : '按官方批次定价';
+        const commVal = p.multiDistrict ? '多区分散' : (ar.route ? ar.route.minutes + ' 分' : '未设上班地');
+        const commSub = p.multiDistrict ? '分布龙岗/龙华/坪山/光明/大鹏5区' : (ar.route?.label || '设上班地后测算');
+        const kickerText = p.multiDistrict ? `${p.district} · 政府保租房 · 多区分散配租` : `${p.district} · 政府保租房 · ${p.station}站`;
         return `<div class="nx-detail-wrap">
           <div class="nx-detail-nav">${backBtn}<span class="nx-meta-tag good">${esc(p.phaseLabel)}</span></div>
-          <div class="nx-detail-hero"><div><h2>${esc(p.name)}</h2><p class="nx-kicker">${esc(p.district)} · 政府保租房 · ${esc(p.station)}站</p></div></div>
+          <div class="nx-detail-hero"><div><h2>${esc(p.name)}</h2><p class="nx-kicker">${esc(kickerText)}</p></div></div>
           <div class="nx-inset-group nx-kpi-pair">
-            <div class="nx-kpi-cell"><div class="nx-kpi-lbl"><span>通勤估时</span></div><div class="nx-kpi-val">${ar.route ? ar.route.minutes + ' 分' : '未设终点'}</div><div class="nx-kpi-sub">${esc(ar.route?.label || '设工作地测算')}</div></div>
+            <div class="nx-kpi-cell"><div class="nx-kpi-lbl"><span>${state.peak ? '上班早高峰' : '平时通勤'}</span></div><div class="nx-kpi-val">${esc(commVal)}</div><div class="nx-kpi-sub">${esc(commSub)}</div></div>
             <div class="nx-kpi-cell"><div class="nx-kpi-lbl"><span>官方参考</span></div><div class="nx-kpi-val">${esc(priceVal)}</div><div class="nx-kpi-sub">${esc(p.unitsText)}</div></div>
           </div>
           <div class="nx-cta-row">
-            ${isCurDest(p.name) ? `<button type="button" class="nx-btn-dark" data-clear-work>取消目的地</button>` : `<button type="button" class="nx-btn-dark" data-set-work="${esc(p.name)}">设为目的地</button>`}
-            ${parentPl ? `<button type="button" class="nx-btn-subtle" data-pick-plate="${esc(parentPl.id)}">看所属片区</button>` : ''}
+            ${!p.multiDistrict ? (isCurDest(p.name) ? `<button type="button" class="nx-btn-dark" data-clear-work>取消上班地</button>` : `<button type="button" class="nx-btn-dark" data-set-work="${esc(p.name)}">设为上班地</button>`) : ''}
+            ${parentPl && !p.multiDistrict ? `<button type="button" class="nx-btn-subtle" data-pick-plate="${esc(parentPl.id)}">看所属片区</button>` : ''}
           </div>
           <div class="nx-inset-group" style="display:flex;flex-direction:column;gap:6px">
             <p class="nx-sub-note" style="color:var(--fg)"><strong>申请对象：</strong>${esc(p.audience)} · ${esc(p.audienceDetail)}</p>
@@ -674,10 +1503,10 @@
             <div class="nx-kpi-cell"><div class="nx-kpi-lbl"><span>${aura.minutes}分轨交直达</span></div><div class="nx-kpi-val">${aura.rail30.size} 个片区</div></div>
           </div>` : ''}
           <div class="nx-cta-row">
-            ${isCurDest(lm.name) ? `<button type="button" class="nx-btn-dark" data-clear-work>取消目的地</button>` : `<button type="button" class="nx-btn-dark" data-set-work="${esc(lm.name)}">设为通勤目的地</button>`}
-            <button type="button" class="nx-btn-subtle" data-set-work2="${esc(lm.name)}">设备选地</button>
+            ${isCurDest(lm.name) ? `<button type="button" class="nx-btn-dark" data-clear-work>取消上班地</button>` : `<button type="button" class="nx-btn-dark" data-set-work="${esc(lm.name)}">设为上班地</button>`}
+            <button type="button" class="nx-btn-subtle" data-set-work2="${esc(lm.name)}">设为备选地</button>
           </div>
-          ${railPlates.length ? `<div class="nx-disclosure-list"><details class="nx-disclosure" open><summary><span>${aura.minutes} 分钟直达低单价片区</span></summary><div class="nx-disc-body"><ul class="nx-clean-ul">${railPlates.map(r => `<li><button type="button" class="nx-link-quiet" style="padding:0" data-pick-plate="${esc(r.plate.id)}">${esc(r.plate.name)}</button><span class="nx-sub-note">${r.plate.unitPrice}元/㎡ · ${aura.timeMap.get(r.plate.id)}分</span></li>`).join('')}</ul></div></details></div>` : ''}
+          ${railPlates.length ? `<div class="nx-disclosure-list"><details class="nx-disclosure" open><summary><span>${aura.minutes} 分钟直达低价片区</span></summary><div class="nx-disc-body"><ul class="nx-clean-ul">${railPlates.map(r => `<li><button type="button" class="nx-link-quiet" style="padding:0" data-pick-plate="${esc(r.plate.id)}">${esc(r.plate.name)}</button><span class="nx-sub-note">${esc(fmtPriceMain(r))} · ${aura.timeMap.get(r.plate.id)}分</span></li>`).join('')}</ul></div></details></div>` : ''}
         </div>`;
       }
 
@@ -700,7 +1529,33 @@
         return `<div class="nx-detail-wrap">
           <div class="nx-detail-nav">${backBtn}<span class="nx-meta-tag">${esc(FAC_CAT[f.category] || f.category)}</span></div>
           <div class="nx-detail-hero"><div><h2>${esc(f.name)}</h2><p class="nx-kicker">${esc(f.address || '')}</p></div></div>
+          ${f.location?.gcj02 ? `<div class="nx-cta-row">
+            ${isCurDest(f.name) ? `<button type="button" class="nx-btn-dark" data-clear-work>取消上班地</button>` : `<button type="button" class="nx-btn-dark" data-set-work="${esc(f.name)}">设为上班地</button>`}
+          </div>` : ''}
           <p class="nx-sub-note">${lnk(f.source, f.sourceName || '政府公开资料')} ${f.osm?.source ? lnk(f.osm.source, 'OSM坐标') : ''}</p>
+        </div>`;
+      }
+
+      if (state.selectedNoiseId) {
+        const nc = engine.noiseById?.get(state.selectedNoiseId);
+        if (!nc) return '';
+        const isRail = nc.kind === 'elevated_rail';
+        const affected = atlas.plates
+          .filter(pl => (pl.noiseCorridors || []).some(x => x.id === nc.id))
+          .map(pl => ({ pl, meters: pl.noiseCorridors.find(x => x.id === nc.id).meters }))
+          .sort((a, b) => a.meters - b.meters)
+          .slice(0, 12);
+        return `<div class="nx-detail-wrap">
+          <div class="nx-detail-nav">${backBtn}<span class="nx-meta-tag ${isRail ? '' : 'warm'}" style="${isRail ? 'background:#f3efff;color:#6b3ce0' : ''}">${isRail ? '地铁高架噪声带' : '高架快速路噪声带'}</span></div>
+          <div class="nx-detail-hero"><div><h2>${esc(nc.name)}</h2><p class="nx-kicker">深圳真实线位参考 · 选房避坑核验</p></div></div>
+          <div class="nx-inset-group nx-insight-box">
+            <div class="nx-insight-head warm">噪声特征</div>
+            <p class="nx-sub-note" style="color:var(--fg)">${esc(nc.fact)}</p>
+            <div class="nx-insight-head">现场看房核验建议</div>
+            <p class="nx-sub-note" style="color:var(--fg-secondary)">${esc(nc.check)}</p>
+          </div>
+          ${affected.length ? `<div class="nx-disclosure-list"><details class="nx-disclosure" open><summary><span>沿线 950m 内需留意片区</span><small>${affected.length} 个</small></summary>
+            <div class="nx-disc-body"><ul class="nx-clean-ul">${affected.map(({ pl, meters }) => `<li><button type="button" class="nx-link-quiet" style="padding:0" data-pick-plate="${esc(pl.id)}">${esc(pl.name)}</button><span class="nx-sub-note">${esc(pl.district)} · 距线约 ${meters}m</span></li>`).join('')}</ul></div></details></div>` : ''}
         </div>`;
       }
 
@@ -724,144 +1579,145 @@
       if (!row) return '';
       const pl = row.plate;
       const saved = store.isSaved(pl.id);
-      const isRef = state.referenceId === pl.id;
       const navUrl = evalResult.dest1 ? `https://uri.amap.com/navigation?${new URLSearchParams({
         from: `${pl.coord[0]},${pl.coord[1]},${pl.name}`,
         to: `${evalResult.dest1.coord[0]},${evalResult.dest1.coord[1]},${evalResult.dest1.name}`,
         mode: state.mode === 'drive' ? 'car' : 'bus',
       })}` : '';
 
-      const refRow = evalResult.refRow && !isRef ? evalResult.refRow : null;
-      let deltaHtml = '';
-      if (isRef) {
-        deltaHtml = `<div class="nx-ref-card is-self">
-          <span>已设为对比基准 · 点地图任意其他片区即可并排对比 4 维指标条</span>
-          <button type="button" class="nx-link-quiet" data-toggle-ref="${esc(pl.id)}">取消</button>
-        </div>`;
-      } else if (refRow) {
-        const diffTotal = row.fit.total - refRow.fit.total;
-        const diffCls = diffTotal > 0 ? 'better' : diffTotal < 0 ? 'worse' : '';
-        const diffTxt = diffTotal === 0 ? '总分持平' : `总分${diffTotal > 0 ? '+' : ''}${diffTotal}`;
-        const cmpChips = [];
-        if (row.route && refRow.route) {
-          const dm = refRow.route.minutes - row.route.minutes;
-          cmpChips.push(`<span class="nx-delta-chip ${dm > 0 ? 'better' : dm < 0 ? 'worse' : ''}">${dm === 0 ? '通勤同耗时' : `通勤${dm > 0 ? '快' : '慢'}${Math.abs(dm)}分`}</span>`);
-        }
-        if (row.estMonthly && refRow.estMonthly) {
-          const dp = refRow.estMonthly - row.estMonthly;
-          if (Math.abs(dp) >= 50) cmpChips.push(`<span class="nx-delta-chip ${dp > 0 ? 'better' : 'worse'}">${dp > 0 ? '月省' : '月贵'}¥${Math.abs(Math.round(dp))}</span>`);
-        } else if (pl.unitPrice && refRow.plate.unitPrice) {
-          const du = refRow.plate.unitPrice - pl.unitPrice;
-          if (Math.abs(du) >= 2) cmpChips.push(`<span class="nx-delta-chip ${du > 0 ? 'better' : 'worse'}">单价${du > 0 ? '低' : '高'}${Math.abs(du)}元/㎡</span>`);
-        }
-        if (row.density != null && refRow.density != null) {
-          const dd = (refRow.density - row.density) / 10000;
-          if (Math.abs(dd) >= 0.15) cmpChips.push(`<span class="nx-delta-chip ${dd > 0 ? 'better' : 'worse'}">密度${dd > 0 ? '低' : '高'}${Math.abs(dd).toFixed(2)}万</span>`);
-        }
-        if (row.risks.length !== refRow.risks.length) {
-          const dr = refRow.risks.length - row.risks.length;
-          cmpChips.push(`<span class="nx-delta-chip ${dr > 0 ? 'better' : 'worse'}">提醒${dr > 0 ? '少' : '多'}${Math.abs(dr)}项</span>`);
-        }
-        deltaHtml = `<div class="nx-ref-card">
-          <div class="nx-ref-head">
-            <div class="nx-ref-title"><span>vs 基准「${esc(refRow.plate.name)}」</span><span class="nx-delta-chip ${diffCls}">${esc(diffTxt)}</span></div>
-            <div class="nx-ref-acts">
-              <button type="button" class="nx-link-quiet" data-pick-plate="${esc(refRow.plate.id)}">看基准</button>
-              <button type="button" class="nx-link-quiet" style="color:var(--muted)" data-toggle-ref="${esc(refRow.plate.id)}">取消</button>
-            </div>
-          </div>
-          ${cmpChips.length ? `<div class="nx-delta-bar">${cmpChips.join('')}</div>` : ''}
-        </div>`;
-      }
-
       const scCls = row.fit.total >= 75 ? '' : row.fit.total >= 60 ? ' mid' : ' low';
       const kicker = [pl.district, pl.station ? pl.station + '站' : pl.streetName, pl.lines?.length ? pl.lines.join('/') + '号线' : ''].filter(Boolean);
 
       const tags = [];
-      if (row.premium?.status === 'premium') tags.push(`<span class="nx-meta-tag warm">同程高溢价 约¥${Math.round(row.premium.extra)}/月</span>`);
+      if (row.premium?.status === 'premium') tags.push(`<span class="nx-meta-tag warm">${esc(premiumText(row.premium))}</span>`);
       else if (row.arbitrage.status === 'opportunity') tags.push(`<span class="nx-meta-tag good">具备议价空间</span>`);
       if (pl.streetDensity != null) tags.push(`<span class="nx-meta-tag">密度 ${(pl.streetDensity / 10000).toFixed(2)}万/km²</span>`);
-      if (row.trend?.yoy != null) tags.push(`<span class="nx-meta-tag">同比 ${row.trend.yoy > 0 ? '+' : ''}${row.trend.yoy}%</span>`);
+      const yoyTag = fmtTrendBadge(row.trend?.yoy, 'yoy', true);
+      if (yoyTag) {
+        const yCls = row.trend.yoy >= 5 ? ' warm' : row.trend.yoy <= -2 ? ' good' : '';
+        tags.push(`<span class="nx-meta-tag${yCls}">${esc(yoyTag)}</span>`);
+      }
       if (row.risks.length) tags.push(`<span class="nx-meta-tag warm">${row.risks.length}项公开提醒</span>`);
 
-      const dimLegend = refRow
-        ? `<div class="nx-dim-legend"><span><i class="is-cur"></i>当前 · ${esc(pl.name.split('·')[0])}</span><span><i class="is-ref"></i>基准 · ${esc(refRow.plate.name.split('·')[0])}</span></div>`
-        : '';
-      const dimHtml = `<div class="nx-inset-group nx-dim-grid${refRow ? ' has-ref' : ''}">${dimLegend}${engine.FIT_KEYS.map(k => {
+      const dimHtml = `<div class="nx-inset-group nx-dim-grid">${engine.FIT_KEYS.map(k => {
         const d = row.fit.dimensions[k];
-        if (!refRow) {
-          return `<div class="nx-dim-cell">
-            <div class="nx-dim-top"><span>${esc(engine.FIT_NAMES[k])}</span><strong>${d.score}</strong></div>
-            <div class="nx-dim-track"><div class="nx-dim-fill" style="width:${d.score}%"></div></div>
-            <div class="nx-dim-why" title="${esc(d.why)}">${esc(d.why)}</div>
-          </div>`;
-        }
-        const rd = refRow.fit.dimensions[k];
-        const diff = d.score - rd.score;
-        const dCls = diff > 0 ? 'better' : diff < 0 ? 'worse' : 'flat';
-        const dLbl = diff === 0 ? '平' : `${diff > 0 ? '+' : ''}${diff}`;
-        const curFillCls = diff > 0 ? ' is-better' : diff < 0 ? ' is-worse' : '';
+        const whyTxt = cleanCopy(d.why);
         return `<div class="nx-dim-cell">
-          <div class="nx-dim-top">
-            <span>${esc(engine.FIT_NAMES[k])}</span>
-            <span class="nx-dim-nums"><strong>${d.score}</strong><em class="nx-dim-delta ${dCls}">${dLbl}</em></span>
-          </div>
-          <div class="nx-dim-dual">
-            <div class="nx-dim-track"><div class="nx-dim-fill${curFillCls}" style="width:${d.score}%"></div></div>
-            <div class="nx-dim-ref-row">
-              <div class="nx-dim-track is-ref"><div class="nx-dim-fill-ref" style="width:${rd.score}%"></div></div>
-              <span class="nx-dim-ref-val">${rd.score}</span>
-            </div>
-          </div>
-          <div class="nx-dim-why" title="${esc(d.why)}">${esc(d.why)}</div>
+          <div class="nx-dim-top"><span>${esc(engine.FIT_NAMES[k])}</span><strong>${d.score}</strong></div>
+          <div class="nx-dim-track"><div class="nx-dim-fill" style="width:${d.score}%"></div></div>
+          <div class="nx-dim-why" title="${esc(whyTxt)}">${esc(whyTxt)}</div>
         </div>`;
       }).join('')}</div>`;
 
-      // 一房一卡实地看房表单
+      const plateMicros = (pl.microIds || []).map(id => engine.microById?.get(id)).filter(Boolean);
+
+      // V1.5 五秒极速记房表单：核心 3 步（小区 + 月租 + 水电分段）5 秒即存，杂费/户型/点星评房优雅折叠
       let roomFormHtml = '';
       if (roomFormPlateId === pl.id) {
         const rm = editingRoomId ? store.getRoom(editingRoomId) : null;
-        const initBase = rm?.rent || (row.estMonthly || (pl.unitPrice ? pl.unitPrice * 35 : 2500));
+        const initBase = rm?.rent || (row.estMonthly || (pl.unitPrice ? pl.unitPrice * (state.sqm || 35) : 2500));
         const initUtilMode = rm?.utilityMode || 'civil';
+        const initType = rm?.housingType || roomFormPrefill?.housingType || '电梯小区';
         const initUtilExtra = initUtilMode === 'commercial' ? 220 : (initUtilMode === 'custom' ? (rm?.utilityExtra || 0) : 0);
         const initHid = (rm?.mgmtFee || 0) + (rm?.netFee || 0) + initUtilExtra + Math.round((rm?.agencyFee || 0) / 12);
+        const initTitle = rm?.title || roomFormPrefill?.title || '';
+        const initWalk = rm?.walkMin ?? roomFormPrefill?.walkMin ?? '';
+        const hasExtra = Boolean(rm && (rm.mgmtFee || rm.netFee || rm.agencyFee || rm.walkMin || rm.note || Object.values(rm.stars || {}).some(Boolean)));
+        const microTypeToLabel = { modernEstate: '电梯小区', oldEstate: '老小区', village: '城中村', apartment: '品牌公寓' };
+        const microQuickHtml = !rm && plateMicros.length
+          ? `<div class="nx-micro-quick">${plateMicros.slice(0, 4).map(mc => {
+              const hType = microTypeToLabel[mc.housingType] || '电梯小区';
+              return `<button type="button" data-fill-micro="${esc(mc.name)}" data-fill-walk="${esc(mc.walkMin || '')}" data-fill-type="${esc(hType)}">+ ${esc(mc.name)}</button>`;
+            }).join('')}</div>`
+          : '';
+        const initParts = [];
+        if (initUtilExtra > 0) initParts.push(`水电 +¥${initUtilExtra}`);
+        if (rm?.mgmtFee) initParts.push(`物业 +¥${rm.mgmtFee}`);
+        if (rm?.netFee) initParts.push(`网费 +¥${rm.netFee}`);
+        if (rm?.agencyFee) initParts.push(`中介摊 +¥${Math.round(rm.agencyFee / 12)}`);
+        const initBreak = initHid > 0
+          ? `标价 ${money(initBase)} · ${initParts.join(' · ')}（隐形 +${money(initHid)}/月）`
+          : '与标价一致，零隐形杂费';
+
+        const starRowsHtml = store.STAR_KEYS.map(k => {
+          const cur = rm?.stars?.[k] || 0;
+          const btns = [1, 2, 3, 4, 5].map(n =>
+            `<button type="button" class="nx-star-dot${cur >= n ? ' is-lit' : ''}" data-star-key="${k}" data-star-val="${n}" aria-label="${esc(STAR_LABELS[k])} ${n}星">${STAR_SVG(cur >= n)}</button>`
+          ).join('');
+          return `<div class="nx-star-row">
+            <span>${esc(STAR_LABELS[k])}</span>
+            <input type="hidden" name="star_${k}" value="${cur || ''}">
+            <div class="nx-star-btns">${btns}<span class="nx-star-val${cur ? ' is-set' : ''}" data-star-readout="${k}">${cur ? cur + '★' : '未评'}</span></div>
+          </div>`;
+        }).join('');
+
         roomFormHtml = `<form class="nx-room-form" data-room-form data-plate-id="${esc(pl.id)}" data-plate-name="${esc(pl.name)}" data-room-id="${esc(rm?.id || '')}">
-          <h4><span>${rm ? '编辑看房卡片' : '记录一套看过的房'}</span><button type="button" class="nx-link-quiet" data-cancel-room-form>取消</button></h4>
-          <label class="nx-field"><span class="nx-field-lbl">小区 / 楼栋房号 *</span><input class="nx-input" name="title" type="text" required value="${esc(rm?.title || '')}" placeholder="例：${esc(pl.name)}花园 3栋802"></label>
-          <div class="nx-grid-3">
-            <label class="nx-field"><span class="nx-field-lbl">类型</span><select class="nx-select" name="housingType">${HOUSING_TYPE_OPTS.map(t => `<option value="${esc(t)}"${(rm?.housingType || '电梯小区') === t ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
-            <label class="nx-field"><span class="nx-field-lbl">面积(㎡)</span><input class="nx-input" name="areaSqm" type="number" min="5" max="300" value="${rm?.areaSqm ?? (state.sqm || '')}"></label>
-            <label class="nx-field"><span class="nx-field-lbl">步行(分)</span><input class="nx-input" name="walkMin" type="number" min="1" max="60" value="${rm?.walkMin ?? ''}"></label>
+          <h4><span>${rm ? '编辑看房卡片' : '快速记一套房'}<span class="nx-room-step-hint">${rm ? '' : '填3项即可存'}</span></span><button type="button" class="nx-link-quiet" data-cancel-room-form>取消</button></h4>
+          <div class="nx-field">
+            <label class="nx-field-lbl" for="nx-rf-title">小区 / 楼栋房号 *</label>
+            <input id="nx-rf-title" class="nx-input" name="title" type="text" required value="${esc(initTitle)}" placeholder="例：${esc(pl.name)}花园 3栋802">
+            ${microQuickHtml}
           </div>
-          <div class="nx-grid-2">
-            <label class="nx-field"><span class="nx-field-lbl">标价月租(元) *</span><input class="nx-input" name="rent" type="number" min="100" max="100000" required value="${rm?.rent ?? initBase}"></label>
-            <label class="nx-field"><span class="nx-field-lbl">物业/管理费(元/月)</span><input class="nx-input" name="mgmtFee" type="number" min="0" max="10000" value="${rm?.mgmtFee ?? 0}"></label>
+          <div class="nx-field">
+            <label class="nx-field-lbl" for="nx-rf-rent">标价月租(元) *</label>
+            <input id="nx-rf-rent" class="nx-input" name="rent" type="number" min="100" max="100000" step="50" required value="${rm?.rent ?? initBase}">
           </div>
-          <div class="nx-grid-2">
-            <label class="nx-field"><span class="nx-field-lbl">网费/杂费(元/月)</span><input class="nx-input" name="netFee" type="number" min="0" max="2000" value="${rm?.netFee ?? 0}"></label>
-            <label class="nx-field"><span class="nx-field-lbl">中介费(一次性元)</span><input class="nx-input" name="agencyFee" type="number" min="0" max="50000" value="${rm?.agencyFee ?? 0}"></label>
+          <div class="nx-field">
+            <span class="nx-field-lbl">水电性质（决定隐形月成本）</span>
+            <input type="hidden" name="utilityMode" value="${esc(initUtilMode)}">
+            <div class="nx-util-seg" role="group" aria-label="水电性质">
+              <button type="button" data-util-mode="civil" aria-pressed="${initUtilMode === 'civil'}">民水民电</button>
+              <button type="button" data-util-mode="commercial" aria-pressed="${initUtilMode === 'commercial'}">商水电 +¥220</button>
+              <button type="button" data-util-mode="custom" aria-pressed="${initUtilMode === 'custom'}">自定义</button>
+            </div>
           </div>
-          <div class="nx-grid-2">
-            <label class="nx-field"><span class="nx-field-lbl">水电性质</span><select class="nx-select" name="utilityMode">
-              <option value="civil"${initUtilMode === 'civil' ? ' selected' : ''}>民水民电 (+¥0)</option>
-              <option value="commercial"${initUtilMode === 'commercial' ? ' selected' : ''}>商水商电 (+¥220/月)</option>
-              <option value="custom"${initUtilMode === 'custom' ? ' selected' : ''}>自定义月差价</option>
-            </select></label>
-            <label class="nx-field" data-util-custom-wrap${initUtilMode === 'custom' ? '' : ' hidden'}><span class="nx-field-lbl">水电多花(元)</span><input class="nx-input" name="utilityExtra" type="number" min="0" max="3000" value="${rm?.utilityExtra ?? 200}"></label>
-          </div>
-          <div class="nx-cost-box" data-true-cost-preview>
+          <label class="nx-field" data-util-custom-wrap${initUtilMode === 'custom' ? '' : ' hidden'}>
+            <span class="nx-field-lbl">预计每月多花水电费(元)</span>
+            <input class="nx-input" name="utilityExtra" type="number" min="0" max="3000" value="${rm?.utilityExtra ?? 200}">
+          </label>
+          <div class="nx-cost-box${initHid > 0 ? ' is-extra' : ''}" data-true-cost-preview>
             <span>真实月全成本</span><strong>${money(initBase + initHid)}/月</strong>
-            <span class="nx-sub-note" style="width:100%">含隐形杂费 +${money(initHid)}/月</span>
+            <span class="nx-sub-note" style="width:100%">${esc(initBreak)}</span>
           </div>
-          <div class="nx-flag-grid">${store.RED_FLAGS.map(f => `<label class="nx-flag-lbl"><input type="checkbox" name="redFlags" value="${esc(f.id)}"${(rm?.redFlags || []).includes(f.id) ? ' checked' : ''}><span>${esc(f.label)}</span></label>`).join('')}</div>
-          <div class="nx-grid-3">${store.STAR_KEYS.map(k => `<label class="nx-field"><span class="nx-field-lbl">${esc(STAR_LABELS[k])}</span><select class="nx-select" name="star_${k}"><option value="">未评</option>${[5, 4, 3, 2, 1].map(n => `<option value="${n}"${rm?.stars?.[k] === n ? ' selected' : ''}>${n}分</option>`).join('')}</select></label>`).join('')}</div>
-          <label class="nx-field"><span class="nx-field-lbl">看房备忘</span><textarea class="nx-input" style="height:auto;padding:8px" name="note" rows="2">${esc(rm?.note || '')}</textarea></label>
-          <div class="nx-cta-row"><button type="submit" class="nx-btn-dark">保存并计分</button><button type="button" class="nx-btn-subtle" data-cancel-room-form>取消</button></div>
+          <div class="nx-field">
+            <span class="nx-field-lbl">踩雷红灯硬伤（有就轻点，没有可跳过）</span>
+            <div class="nx-flag-grid">${store.RED_FLAGS.map(f => {
+              const checked = (rm?.redFlags || []).includes(f.id);
+              return `<label class="nx-flag-lbl${checked ? ' is-on' : ''}"><input type="checkbox" name="redFlags" value="${esc(f.id)}"${checked ? ' checked' : ''}><span>${esc(f.label)}</span></label>`;
+            }).join('')}</div>
+          </div>
+          <details class="nx-room-more"${hasExtra ? ' open' : ''}>
+            <summary><span>补充杂费、户型与 6 项实测</span><small>选填</small></summary>
+            <div class="nx-room-more-body">
+              <div class="nx-grid-3">
+                <label class="nx-field"><span class="nx-field-lbl">物业费(月)</span><input class="nx-input" name="mgmtFee" type="number" min="0" max="10000" value="${rm?.mgmtFee ?? 0}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">网费/杂费</span><input class="nx-input" name="netFee" type="number" min="0" max="2000" value="${rm?.netFee ?? 0}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">中介费(次)</span><input class="nx-input" name="agencyFee" type="number" min="0" max="50000" value="${rm?.agencyFee ?? 0}"></label>
+              </div>
+              <div class="nx-field">
+                <span class="nx-field-lbl">房屋类型</span>
+                <input type="hidden" name="housingType" value="${esc(initType)}">
+                <div class="nx-type-strip" role="group" aria-label="房屋类型">${HOUSING_TYPE_OPTS.map(t =>
+                  `<button type="button" data-housing-type="${esc(t)}" aria-pressed="${initType === t}">${esc(t)}</button>`
+                ).join('')}</div>
+              </div>
+              <div class="nx-grid-2">
+                <label class="nx-field"><span class="nx-field-lbl">实测面积(㎡)</span><input class="nx-input" name="areaSqm" type="number" min="5" max="300" value="${rm?.areaSqm ?? (state.sqm || '')}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">步行到站(分)</span><input class="nx-input" name="walkMin" type="number" min="1" max="60" value="${initWalk}"></label>
+              </div>
+              <div class="nx-field">
+                <span class="nx-field-lbl">现场 6 项打分（点星星，再点同星可取消）</span>
+                <div class="nx-star-picker">${starRowsHtml}</div>
+              </div>
+              <label class="nx-field"><span class="nx-field-lbl">看房备忘</span><textarea class="nx-input" style="height:auto;padding:8px" name="note" rows="2" placeholder="例：东向早晒、房东直租押二付一、空调略旧">${esc(rm?.note || '')}</textarea></label>
+            </div>
+          </details>
+          <div class="nx-cta-row"><button type="submit" class="nx-btn-good">${rm ? '保存修改' : '保存这套房'}</button><button type="button" class="nx-btn-subtle" data-cancel-room-form>取消</button></div>
         </form>`;
       }
 
-      // 合规底线：只呈现片区级统计参考区间，无商业找房平台链接或品牌门店具体报价
-      const marketRents = row.rentsMatched.filter(r => r.grain !== 'official_affordable');
+      // 合规底线：只呈现片区级聚合统计区间（strictly grain === 'band' && low < high），严禁单套精确挂牌价冒充片区区间！
+      const marketRents = row.rentsMatched.filter(r => r.grain === 'band' && Number.isFinite(r.low) && Number.isFinite(r.high) && r.low < r.high);
       const catBands = [];
       const seenCat = new Set();
       for (const r of marketRents) {
@@ -874,7 +1730,7 @@
 
       const disclosures = [];
       if (row.rooms?.length) {
-        disclosures.push(`<details class="nx-disclosure" open><summary><span>本片区看房实录 (${row.rooms.length})</span><small>去 PK 台对比</small></summary>
+        disclosures.push(`<details class="nx-disclosure" open><summary><span>本片区看房实录 (${row.rooms.length})</span><small>去收藏与看房对比</small></summary>
           <div class="nx-disc-body">${row.rooms.map(rm => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div><strong>${esc(rm.title)}</strong><div class="nx-sub-note">全成本 ${money(rm.trueMonthly)}/月 · ${rm.total}分</div></div>
             <div style="display:flex;gap:8px"><button type="button" class="nx-link-quiet" data-edit-room="${esc(rm.id)}" data-plate-id="${esc(pl.id)}">编辑</button><button type="button" class="nx-link-quiet" style="color:var(--muted)" data-delete-room="${esc(rm.id)}">删除</button></div>
@@ -884,9 +1740,24 @@
         disclosures.push(`<details class="nx-disclosure"><summary><span>片区统计参考区间</span><small>统计口径</small></summary>
           <div class="nx-disc-body"><ul class="nx-clean-ul">${catBands.map(r => {
             const tLbl = atlas.housingTypeMeta[r.type]?.label || '片区综合';
-            const pStr = r.low === r.high ? money(r.median) : `${money(r.low)}–${money(r.high)}`;
-            return `<li><span>${esc(tLbl)} · ${ROOM_LABEL[r.room] || r.room + '室'}<br><small class="nx-sub-note">${esc(r.period)} 片区参考（非具体挂牌）</small></span><strong>${esc(pStr)}</strong></li>`;
+            const pStr = `${money(r.low)}–${money(r.high)}`;
+            return `<li><span>${esc(tLbl)} · ${ROOM_LABEL[r.room] || r.room + '室'}<br><small class="nx-sub-note">${esc(r.period)} 片区参考（非单套挂牌）</small></span><strong>${esc(pStr)}</strong></li>`;
           }).join('')}</ul></div></details>`);
+      }
+      if (plateMicros.length) {
+        disclosures.push(`<details class="nx-disclosure"><summary><span>代表住区文字参考</span><small>${plateMicros.length} 处</small></summary>
+          <div class="nx-disc-body">${plateMicros.slice(0, 8).map(mc => {
+            const mt = evIcons?.MICRO_TYPES?.[mc.housingType] || { label: '住区', short: '住区', color: '#1d7a46', bg: '#e6f6ec' };
+            const walkDesc = mc.station && mc.walkMin ? `步行至${mc.station}站约${mc.walkMin}分` : (mc.station ? `近${mc.station}站` : '');
+            const desc = [mc.vibe, mc.watchout ? `留意：${mc.watchout}` : ''].filter(Boolean).join(' · ');
+            return `<div class="nx-micro-ref-row">
+              <div class="nx-micro-ref-top">
+                <span class="nx-micro-ref-name"><span class="nx-micro-ref-tag" style="background:${mt.bg};color:${mt.color}">${esc(mt.short)}</span>${esc(mc.name)}</span>
+                ${walkDesc ? `<span class="nx-sub-note">${esc(walkDesc)}</span>` : ''}
+              </div>
+              ${desc ? `<p class="nx-sub-note">${esc(desc)}</p>` : ''}
+            </div>`;
+          }).join('')}</div></details>`);
       }
       if (row.nearbyFacs.length || row.risks.length || row.route?.peakDetail || (evalResult.dest2 && row.route2) || pl.streetDensity != null) {
         const comm2Note = evalResult.dest2 && row.route2
@@ -916,11 +1787,11 @@
           </ul></div></details>`);
       }
 
-      // 近期涨跌、溢价与议价判断洞察块（保留时间、样本与可验证理由）
+      // 近期涨跌、溢价与议价判断洞察块（保留时间、样本与可验证理由，全面去黑话）
       const insightParts = [];
       if (row.trend && (row.trend.yoy != null || row.trend.mom != null)) {
-        const yoyStr = row.trend.yoy != null ? `同比 ${row.trend.yoy > 0 ? '+' : ''}${row.trend.yoy}%` : '';
-        const momStr = row.trend.mom != null ? `环比 ${row.trend.mom > 0 ? '+' : ''}${row.trend.mom}%` : '';
+        const yoyStr = fmtTrendBadge(row.trend.yoy, 'yoy', true);
+        const momStr = fmtTrendBadge(row.trend.mom, 'mom', true);
         const tTone = (row.trend.yoy >= 8) ? 'warm' : (row.trend.yoy <= -3 ? 'good' : '');
         insightParts.push(`<div class="nx-insight-row"><span class="nx-insight-head ${tTone}">近期租金走势</span><span><strong>${esc([yoyStr, momStr].filter(Boolean).join(' · '))}</strong></span></div>
           <p class="nx-sub-note">${esc(row.trend.period || '')} 商圈同户型统计参考（非单套挂牌）</p>`);
@@ -928,66 +1799,87 @@
       const pr = row.premium;
       if (pr && (pr.status === 'premium' || (pr.hub && pr.status !== 'direct' && pr.status !== 'no-hub' && pr.status !== 'no-work'))) {
         const isPrem = pr.status === 'premium';
-        const isPeer = pr.kind === 'peer';
         const headTxt = isPrem
-          ? (isPeer ? `同程高溢价 约¥${Math.round(pr.extra)}/月（+${pr.pct}%）` : `邻园高溢价 约¥${Math.round(pr.extra)}/月`)
-          : (pr.status === 'used' ? `常去「${pr.hub.name}」· 已免溢价扣分` : `近「${pr.hub.name}」步行${pr.hub.walk}分`);
+          ? (pr.kind === 'peer'
+              ? `比同通勤片区贵约 ${money(pr.extra)}/月（+${pr.pct}%）`
+              : `近热门商圈溢价约 ${money(pr.extra)}/月`)
+          : `近「${pr.hub.name}」步行约${pr.hub.walk}分`;
         const altChips = pr.alternatives?.length
-          ? `<div class="nx-alt-row">${pr.alternatives.slice(0, 3).map(a => `<button type="button" class="nx-alt-chip" data-pick-plate="${esc(a.id)}">${esc(a.name)}<span>${a.unitPrice}/㎡ · ${a.minutes}分</span></button>`).join('')}</div>`
-          : '';
-        const hubBtn = pr.hub && !isPeer
-          ? `<div><button type="button" class="nx-link-quiet" style="padding:2px 0" data-toggle-hub="${esc(pr.hub.name)}">${pr.status === 'used' ? '取消常去标记' : '我常去「' + esc(pr.hub.name) + '」（免扣分）'}</button></div>`
+          ? `<div class="nx-alt-row">${pr.alternatives.slice(0, 3).map(a => `<button type="button" class="nx-alt-chip" data-pick-plate="${esc(a.id)}">${esc(a.name)}<span>${state.sqm > 0 ? '约' + money(a.unitPrice * state.sqm) : a.unitPrice + '/㎡'} · ${a.minutes}分</span></button>`).join('')}</div>`
           : '';
         insightParts.push(`<div class="nx-insight-head ${isPrem ? 'warm' : ''}">${esc(headTxt)}</div>
-          <p class="nx-sub-note" style="color:var(--fg-secondary)">${esc(pr.reason)}</p>${altChips}${hubBtn}`);
+          <p class="nx-sub-note" style="color:var(--fg-secondary)">${esc(cleanCopy(pr.reason))}</p>${altChips}`);
       }
       if (row.arbitrage?.reasons?.length) {
         insightParts.push(`<div class="nx-insight-head good">议价 / 捡漏依据</div>
-          <ul class="nx-insight-ul">${row.arbitrage.reasons.map(r => `<li>· ${esc(r)}</li>`).join('')}</ul>`);
+          <ul class="nx-insight-ul">${row.arbitrage.reasons.map(r => `<li>· ${esc(cleanCopy(r))}</li>`).join('')}</ul>`);
       }
       if (row.alerts?.length) {
         insightParts.push(`<div class="nx-insight-head ${row.alerts[0].level === 'surge' ? 'warm' : row.alerts[0].level === 'drop' ? 'good' : ''}">近期异动提醒</div>
-          <ul class="nx-insight-ul">${row.alerts.slice(0, 3).map(a => `<li>· <strong>${esc(a.title)}</strong>${a.date ? `（${esc(a.date)}）` : ''} ${lnk(a.source, a.sourceLabel || '原文')}</li>`).join('')}</ul>`);
+          <ul class="nx-insight-ul">${row.alerts.slice(0, 3).map(a => `<li>· <strong>${esc(cleanCopy(a.title))}</strong>${a.date ? `（${esc(a.date)}）` : ''} ${lnk(a.source, a.sourceLabel || '原文')}</li>`).join('')}</ul>`);
       }
       const insightHtml = insightParts.length
         ? `<div class="nx-inset-group nx-insight-box">${insightParts.join('')}</div>`
         : '';
 
+      // 高架/轨交噪声体检 + 一键直达高德/腾讯实景（不自动偷开主图噪声层，点击芯片可查看详情）
+      const plateNoises = pl.noiseCorridors || [];
+      const aViewUrl = amapMarkerUrl(pl.coord, `${pl.name}片区`);
+      const qViewUrl = qqMarkerUrl(pl.coord, `${pl.name}片区`, `${pl.district}${pl.streetName}`);
+      const noiseBanner = plateNoises.length
+        ? `<div class="nx-noise-chips">${plateNoises.map(nc => `<button type="button" class="nx-noise-chip ${nc.kind === 'elevated_rail' ? 'is-rail' : 'is-exp'}" data-noise="${esc(nc.id)}">${esc(nc.name)} · 约${nc.meters}m</button>`).join('')}</div>`
+        : `<div class="nx-noise-ok">950m 内无主干高架或高架地铁穿越</div>`;
+      const noiseRealviewHtml = `<section class="nx-inset-group nx-noise-card">
+          <div class="nx-noise-head">
+            <span>高架噪声体检与实景核验</span>
+            <small class="nx-sub-note">${plateNoises.length ? `附近 ${plateNoises.length} 条 · 点芯片看线位` : '环境较安静'}</small>
+          </div>
+          ${noiseBanner}
+          <div class="nx-realview-row">
+            <a class="nx-realview-btn" href="${esc(aViewUrl)}" target="_blank" rel="noopener noreferrer">高德卫星 / 实景↗</a>
+            <a class="nx-realview-btn" href="${esc(qViewUrl)}" target="_blank" rel="noopener noreferrer">腾讯街景 / 卫星↗</a>
+          </div>
+        </section>`;
+
       const mobMapBtn = (isMobile() && mobTab !== 'map') ? `<button type="button" class="nx-link-quiet" data-jump-map="${esc(pl.id)}">地图定位</button>` : '';
+      const heroScoreHtml = evalResult.dest1
+        ? `<div class="nx-hero-score${scCls}"><strong>${row.fit.total}</strong><span>综合推荐分</span></div>`
+        : (row.estMonthly
+            ? `<div class="nx-hero-score"><strong>约${money(row.estMonthly)}</strong><span>${state.sqm}㎡估月租</span></div>`
+            : `<div class="nx-hero-score"><strong>${pl.unitPrice}</strong><span>元/㎡参考</span></div>`);
       return `<div class="nx-detail-wrap">
         <div class="nx-detail-nav">
           ${backBtn}
           <div class="nx-detail-nav-acts">
             ${mobMapBtn}
-            <button type="button" class="nx-filter-toggle" data-toggle-ref="${esc(pl.id)}" aria-pressed="${isRef}">${isRef ? '已设为对比' : '设为对比'}</button>
             <button type="button" class="nx-star-btn" data-toggle-save="${esc(pl.id)}" data-save-name="${esc(pl.name + '片区')}" aria-pressed="${saved}" aria-label="${saved ? '取消收藏' : '收藏'}">${STAR_SVG(saved)}</button>
           </div>
         </div>
         <div class="nx-detail-hero">
           <div><h2>${esc(pl.name)}</h2><p class="nx-kicker">${esc(kicker.join(' · '))}</p></div>
-          <div class="nx-hero-score${scCls}"><strong>${row.fit.total}</strong><span>综合分</span></div>
+          ${heroScoreHtml}
         </div>
         <div class="nx-inset-group nx-kpi-pair">
           <div class="nx-kpi-cell">
-            <div class="nx-kpi-lbl"><span>${state.peak ? '早高峰估时' : '单程通勤'}</span>${lnk(navUrl, '高德')}</div>
-            <div class="nx-kpi-val">${row.route ? row.route.minutes + ' 分' : '未设终点'}</div>
-            <div class="nx-kpi-sub">${esc(row.route?.label || '设工作地测算')}</div>
+            <div class="nx-kpi-lbl"><span>${state.peak ? '上班早高峰' : '平时通勤'}</span>${lnk(navUrl, '高德')}</div>
+            <div class="nx-kpi-val">${row.route ? row.route.minutes + ' 分' : '未设上班地'}</div>
+            <div class="nx-kpi-sub">${esc(row.route?.label || '设上班地后测算')}</div>
           </div>
           <div class="nx-kpi-cell">
-            <div class="nx-kpi-lbl"><span>${row.estMonthly ? state.sqm + '㎡估租' : '参考均价'}</span></div>
-            <div class="nx-kpi-val">${row.estMonthly ? '约' + money(row.estMonthly) : pl.unitPrice + '元/㎡'}</div>
-            <div class="nx-kpi-sub">${esc(pl.unitBasis)}</div>
+            <div class="nx-kpi-lbl"><span>${row.estMonthly ? state.sqm + '㎡估月租' : '参考单价'}</span></div>
+            <div class="nx-kpi-val">${row.estMonthly ? '约' + money(row.estMonthly) + '/月' : pl.unitPrice + '元/㎡'}</div>
+            <div class="nx-kpi-sub">${esc(row.estMonthly ? `${pl.unitPrice}元/㎡ · ${pl.unitBasis}` : pl.unitBasis)}</div>
           </div>
         </div>
-        ${deltaHtml}
         ${tags.length ? `<div class="nx-meta-pills">${tags.join('')}</div>` : ''}
-        ${dimHtml}
+        ${evalResult.dest1 ? dimHtml : ''}
+        ${noiseRealviewHtml}
         ${insightHtml}
         <div class="nx-cta-row">
           <button type="button" class="nx-btn-dark" data-open-room-form="${esc(pl.id)}">记录实地看房</button>
           ${isCurDest(pl.name, pl.name + '板块')
-            ? `<button type="button" class="nx-btn-subtle" data-clear-work aria-pressed="true">当前目的地</button>`
-            : `<button type="button" class="nx-btn-subtle" data-set-work="${esc(pl.name + '板块')}">设为目的地</button>`}
+            ? `<button type="button" class="nx-btn-subtle" data-clear-work aria-pressed="true">当前上班地</button>`
+            : `<button type="button" class="nx-btn-subtle" data-set-work="${esc(pl.name + '板块')}">设为上班地</button>`}
         </div>
         ${roomFormHtml}
         ${disclosures.length ? `<div class="nx-disclosure-list">${disclosures.join('')}</div>` : ''}
@@ -1008,24 +1900,100 @@
         const uExtra = uMode === 'commercial' ? 220 : (uMode === 'custom' ? Math.max(0, Number(fd.get('utilityExtra')) || 0) : 0);
         const agMon = Math.round(Math.max(0, Number(fd.get('agencyFee')) || 0) / 12);
         const hid = mgmt + net + uExtra + agMon;
+        const parts = [];
+        if (uExtra > 0) parts.push(`水电 +¥${uExtra}`);
+        if (mgmt > 0) parts.push(`物业 +¥${mgmt}`);
+        if (net > 0) parts.push(`网费 +¥${net}`);
+        if (agMon > 0) parts.push(`中介摊 +¥${agMon}`);
+        const breakStr = hid > 0
+          ? `标价 ${money(base)} · ${parts.join(' · ')}（隐形 +${money(hid)}/月）`
+          : '与标价一致，零隐形杂费';
         const box = rForm.querySelector('[data-true-cost-preview]');
-        if (box) box.innerHTML = `<span>真实月全成本</span><strong>${money(base + hid)}/月</strong><span class="nx-sub-note" style="width:100%">${hid > 0 ? `含隐形杂费 +${money(hid)}/月` : '与标价一致，零杂费'}</span>`;
+        if (box) {
+          box.classList.toggle('is-extra', hid > 0);
+          box.innerHTML = `<span>真实月全成本</span><strong>${money(base + hid)}/月</strong><span class="nx-sub-note" style="width:100%">${esc(breakStr)}</span>`;
+        }
       };
+
+      rForm.addEventListener('click', ev => {
+        const microBtn = ev.target.closest('[data-fill-micro]');
+        if (microBtn) {
+          const tInp = rForm.querySelector('input[name="title"]');
+          if (tInp) {
+            tInp.value = microBtn.dataset.fillMicro + ' ';
+            tInp.focus();
+          }
+          const wInp = rForm.querySelector('input[name="walkMin"]');
+          if (wInp && microBtn.dataset.fillWalk) wInp.value = microBtn.dataset.fillWalk;
+          const hType = microBtn.dataset.fillType;
+          if (hType) {
+            const hInp = rForm.querySelector('input[name="housingType"]');
+            if (hInp) hInp.value = hType;
+            rForm.querySelectorAll('[data-housing-type]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.housingType === hType)));
+          }
+          return;
+        }
+        const utilBtn = ev.target.closest('[data-util-mode]');
+        if (utilBtn) {
+          const mode = utilBtn.dataset.utilMode;
+          const uInp = rForm.querySelector('input[name="utilityMode"]');
+          if (uInp) uInp.value = mode;
+          rForm.querySelectorAll('[data-util-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.utilMode === mode)));
+          updatePreview();
+          return;
+        }
+        const typeBtn = ev.target.closest('[data-housing-type]');
+        if (typeBtn) {
+          const val = typeBtn.dataset.housingType;
+          const tInp = rForm.querySelector('input[name="housingType"]');
+          if (tInp) tInp.value = val;
+          rForm.querySelectorAll('[data-housing-type]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.housingType === val)));
+          return;
+        }
+        const starBtn = ev.target.closest('[data-star-key]');
+        if (starBtn) {
+          const key = starBtn.dataset.starKey;
+          const clickedVal = Number(starBtn.dataset.starVal) || 0;
+          const sInp = rForm.querySelector(`input[name="star_${key}"]`);
+          const curVal = Number(sInp?.value) || 0;
+          const nextVal = curVal === clickedVal ? 0 : clickedVal;
+          if (sInp) sInp.value = nextVal ? String(nextVal) : '';
+          rForm.querySelectorAll(`[data-star-key="${key}"]`).forEach(b => {
+            const bv = Number(b.dataset.starVal) || 0;
+            const lit = nextVal >= bv;
+            b.classList.toggle('is-lit', lit);
+            b.innerHTML = STAR_SVG(lit);
+          });
+          const ro = rForm.querySelector(`[data-star-readout="${key}"]`);
+          if (ro) {
+            ro.textContent = nextVal ? `${nextVal}★` : '未评';
+            ro.classList.toggle('is-set', nextVal > 0);
+          }
+        }
+      });
+
+      rForm.addEventListener('change', ev => {
+        if (ev.target?.name === 'redFlags') {
+          ev.target.closest('.nx-flag-lbl')?.classList.toggle('is-on', ev.target.checked);
+        }
+        updatePreview();
+      });
       rForm.addEventListener('input', updatePreview);
-      rForm.addEventListener('change', updatePreview);
       rForm.onsubmit = ev => {
         ev.preventDefault();
         const fd = new FormData(rForm);
+        const title = String(fd.get('title') || '').trim();
+        if (!title) return;
         const stars = {};
         for (const k of store.STAR_KEYS) {
           const v = fd.get('star_' + k);
           stars[k] = v ? Number(v) : null;
         }
-        const savedRoom = store.saveRoom({
+        const payload = {
           id: rForm.dataset.roomId || undefined,
           plateId: rForm.dataset.plateId,
           plateName: rForm.dataset.plateName,
-          title: fd.get('title'),
+          title,
           housingType: fd.get('housingType'),
           areaSqm: fd.get('areaSqm'),
           walkMin: fd.get('walkMin'),
@@ -1038,13 +2006,29 @@
           redFlags: fd.getAll('redFlags'),
           stars,
           note: fd.get('note'),
-        });
-        if (savedRoom) { roomFormPlateId = ''; editingRoomId = ''; }
+        };
+        const uMode = payload.utilityMode || 'civil';
+        const uExtra = uMode === 'commercial' ? 220 : (uMode === 'custom' ? Math.max(0, Number(payload.utilityExtra) || 0) : 0);
+        const estTrue = (Number(payload.rent) || 0) + (Number(payload.mgmtFee) || 0) + (Number(payload.netFee) || 0) + uExtra + Math.round((Number(payload.agencyFee) || 0) / 12);
+        roomFormPlateId = '';
+        roomFormPrefill = null;
+        editingRoomId = '';
+        const savedRoom = store.saveRoom(payload);
+        if (savedRoom) {
+          const totalRooms = store.listRooms().length;
+          showToast(totalRooms >= 2
+            ? `已保存「${savedRoom.title}」· 全成本 ${money(estTrue)}/月 · 收藏与看房可横向对比`
+            : `已保存「${savedRoom.title}」· 真实月全成本 ${money(estTrue)}/月`);
+        }
       };
     }
 
+    function hasAnySelection() {
+      return !!(selectedStation || state.selectedPlateId || state.selectedAffId || state.selectedLandmarkId || state.selectedRiskId || state.selectedFacilityId || state.selectedDistrict || state.selectedNoiseId);
+    }
+
     function renderSheets() {
-      const hasSel = !!(state.selectedPlateId || state.selectedAffId || state.selectedLandmarkId || state.selectedRiskId || state.selectedFacilityId || state.selectedDistrict);
+      const hasSel = hasAnySelection();
       const detailHtml = hasSel ? buildDetailHtml() : '';
       const mob = isMobile();
 
@@ -1094,30 +2078,41 @@
       syncControls();
       showToast(state.status);
       renderSheets();
-      $('#nx-legend').innerHTML = map.render({ state, evalResult, store, theme, leftInset: currentLeftInset() });
+      $('#nx-legend').innerHTML = renderMapNow();
     }
 
+    // 镜头与详情彻底解耦：关闭详情只收起卡片与清理选中高亮，绝不把地图镜头弹回全城，也绝不偷偷改动全局图层
     function clearSelection() {
+      hideHover();
+      setListHoverPlate('');
       roomFormPlateId = '';
+      roomFormPrefill = null;
       editingRoomId = '';
+      selectedStation = '';
+      showToast('');
       store.patch({
         selectedPlateId: '', selectedPlaceId: '', selectedLandmarkId: '',
         selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '',
+        selectedNoiseId: '', status: '',
       });
     }
 
-    function fitIntoSafeArea(box = map.world) {
+    function fitIntoSafeArea(box = map.world, forSelection = false) {
       const mob = isMobile();
       const left = currentLeftInset();
-      const padB = mob ? (state.selectedPlateId ? Math.round(($('#nx-stage')?.clientHeight || 600) * 0.46) : 56) : 70;
+      const stageH = $('#nx-stage')?.clientHeight || 640;
+      const stageTop = $('#nx-stage')?.getBoundingClientRect().top || 0;
+      const sheetBot = mob ? Math.ceil(($('#nx-sheet')?.getBoundingClientRect().bottom || (stageTop + 180)) - stageTop) : 0;
+      const padT = mob ? Math.min(Math.round(stageH * 0.44), sheetBot + (forSelection ? 18 : 12)) : (forSelection ? 48 : 24);
+      const padB = mob ? (forSelection ? Math.round(stageH * 0.50) : 72) : 72;
       if (mob || left <= 0) {
-        map.camera.fit(box, { padBottom: padB });
+        map.camera.fit(box, { padTop: padT, padBottom: padB });
         return;
       }
-      map.camera.fit(box, { padBottom: padB });
+      map.camera.fit(box, { padTop: padT, padBottom: padB });
       const v = map.camera.viewport();
       const availW = Math.max(200, v.w - left - 44);
-      const availH = Math.max(180, v.h - padB - 40);
+      const availH = Math.max(160, v.h - padT - padB - 28);
       const boxW = Math.max(18, box[2] - box[0]);
       const boxH = Math.max(16, box[3] - box[1]);
       const unit = Math.min((v.w - 28) / (map.world[2] - map.world[0]), (v.h - 28) / (map.world[3] - map.world[1]));
@@ -1125,34 +2120,177 @@
       const zoom = Math.max(0.75, Math.min(42, targetK / unit));
       const k2 = unit * zoom;
       const cx = (box[0] + box[2]) / 2 - (left / 2) / k2;
-      const cy = (box[1] + box[3]) / 2 + (padB / 2 - 12) / k2;
+      const cy = (box[1] + box[3]) / 2 + ((padB - padT) / 2) / k2;
       map.camera.restore({ cx, cy, zoom });
     }
 
     function selectPlate(plateId, fitCamera = false) {
       const pl = engine.plateById.get(plateId);
       if (!pl) return;
+      hideHover();
+      setListHoverPlate('');
+      selectedStation = '';
       roomFormPlateId = roomFormPlateId === plateId ? roomFormPlateId : '';
+      if (!roomFormPlateId) roomFormPrefill = null;
       if (!isMobile() && sideCollapsed) sideCollapsed = false;
-      if (fitCamera || isMobile()) fitIntoSafeArea(pl.bounds);
+      if (fitCamera || isMobile()) fitIntoSafeArea(pl.bounds, true);
       store.patch({
         macroOpen: false,
         selectedPlateId: plateId, selectedPlaceId: '', selectedLandmarkId: '',
-        selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '', status: '',
+        selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '',
+        selectedNoiseId: '', status: '',
+      });
+    }
+
+    function selectAff(affId) {
+      const ar = evalResult.affRowById?.get(affId);
+      if (!ar) return;
+      hideHover();
+      selectedStation = '';
+      const pl = engine.plateById.get(ar.project.plateId);
+      if (pl && !ar.project.multiDistrict) fitIntoSafeArea(pl.bounds, true);
+      if (isMobile() && mobTab === 'top') mobTab = 'map';
+      store.patch({
+        macroOpen: false,
+        selectedAffId: affId, selectedPlateId: '', selectedLandmarkId: '',
+        selectedRiskId: '', selectedFacilityId: '', selectedNoiseId: '', selectedDistrict: '', status: '',
+      });
+    }
+
+    function selectStation(stName) {
+      if (!stName) return;
+      hideHover();
+      selectedStation = stName;
+      roomFormPlateId = '';
+      roomFormPrefill = null;
+      editingRoomId = '';
+      if (!isMobile() && sideCollapsed) sideCollapsed = false;
+      store.patch({
+        selectedPlateId: '', selectedPlaceId: '', selectedLandmarkId: '',
+        selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '',
+        selectedNoiseId: '', status: '',
       });
     }
 
     function applyDestination(destName) {
-      const nextLayers = state.layers.commute ? state.layers : { ...state.layers, commute: true };
+      hideHover();
+      setListHoverPlate('');
+      searchIntent = 'plate';
+      selectedStation = '';
+      condOpen = false;
+      sideTab = 'top';
+      resultFreshPulse = true;
+      if (!isMobile() && sideCollapsed) sideCollapsed = false;
+      const nextLayers = { ...state.layers, commute: true, score: true, trend: false, premium: false, density: false };
+      const nextFill = state.housingTrack === 'affordable' ? state.fillLayer : 'score';
       store.patch({
-        work: destName, layers: nextLayers, selectedLandmarkId: '',
-        status: `已设目的地：${shortDest(destName)}`,
+        work: destName, layers: nextLayers, fillLayer: nextFill,
+        macroOpen: false, layout: 'geo',
+        selectedPlateId: '', selectedPlaceId: '', selectedLandmarkId: '',
+        selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '', selectedNoiseId: '',
+        status: '',
       });
+      if (evalResult?.dest1 && state.housingTrack !== 'affordable' && !state.macroOpen && state.layout !== 'radial') {
+        const boxes = [];
+        if (evalResult.dest1.coord) {
+          const [dx, dy] = map.project(evalResult.dest1.coord);
+          boxes.push([dx - 18, dy - 18, dx + 18, dy + 18]);
+        }
+        for (const r of (evalResult.topPlates || []).slice(0, 3)) {
+          if (r.plate?.bounds) boxes.push(r.plate.bounds);
+        }
+        if (boxes.length) {
+          const [x0, y0, x1, y1] = global.atlasExtent(boxes);
+          const padX = Math.max(28, (x1 - x0) * 0.18);
+          const padY = Math.max(22, (y1 - y0) * 0.20);
+          fitIntoSafeArea([x0 - padX, y0 - padY, x1 + padX, y1 + padY], false);
+          renderMapNow();
+        }
+      }
+      const body = $('#nx-sheet-body');
+      if (body) body.scrollTop = 0;
+      const hitCnt = (evalResult?.eligiblePlates || []).length;
+      const destShort = shortDest(destName);
+      showToast(hitCnt > 0
+        ? `已设上班地：${destShort} · 为你找到 ${hitCnt} 个推荐片区`
+        : `已设上班地：${destShort} · 可适当放宽通勤或预算`);
+    }
+
+    function exitAdvancedView() {
+      if (state.macroOpen && microCamera) {
+        map.camera.restore(microCamera);
+        microCamera = null;
+      }
+      const defFill = state.housingTrack === 'affordable' ? 'affordable' : (evalResult?.dest1 ? 'score' : 'rent');
+      store.patch({
+        macroOpen: false,
+        layout: 'geo',
+        fillLayer: defFill,
+        selectedDistrict: '',
+        layers: { ...state.layers, trend: false, premium: false, density: false },
+        status: '',
+      });
+    }
+
+    function applyAdvancedView(viewKey) {
+      const cur = currentAdvView();
+      if (cur === viewKey) { exitAdvancedView(); return; }
+      if (viewKey === 'macro') {
+        closePopovers();
+        if (!state.macroOpen && map.camera.viewport().k > 1.8) microCamera = map.camera.snapshot();
+        map.camera.reset();
+        store.patch({
+          macroOpen: true, layout: 'geo', selectedDistrict: '',
+          layers: { ...state.layers, trend: false, premium: false, density: false },
+          status: '',
+        });
+        return;
+      }
+      if (state.macroOpen && microCamera) {
+        map.camera.restore(microCamera);
+        microCamera = null;
+      }
+      if (viewKey === 'radial') {
+        if (!evalResult?.dest1) return;
+        closePopovers();
+        store.patch({
+          macroOpen: false, layout: 'radial', fillLayer: 'commute',
+          layers: { ...state.layers, commute: true, trend: false, premium: false, density: false },
+          status: '',
+        });
+        return;
+      }
+      if (['trend', 'premium', 'density'].includes(viewKey)) {
+        if (isMobile()) closePopovers();
+        store.patch({
+          macroOpen: false, layout: 'geo', fillLayer: viewKey,
+          layers: {
+            ...state.layers,
+            trend: viewKey === 'trend',
+            premium: viewKey === 'premium',
+            density: viewKey === 'density',
+          },
+          status: '',
+        });
+      }
     }
 
     // ======================== 事件绑定 ========================
     const omni = $('#nx-omni-input');
-    omni.onfocus = () => { closePopovers('nx-omni-pop'); renderOmniPop(omni.value); };
+    omni.onfocus = () => {
+      if (evalResult?.dest1 && searchIntent === 'auto') searchIntent = 'plate';
+      updateSearchModeUi();
+      closePopovers('nx-omni-pop');
+      renderOmniPop(omni.value);
+    };
+    omni.onblur = () => {
+      setTimeout(() => {
+        if ($('#nx-omni-pop')?.hidden) {
+          searchIntent = evalResult?.dest1 ? 'plate' : 'work';
+          updateSearchModeUi();
+        }
+      }, 180);
+    };
     omni.oninput = () => { $('#nx-search-clear').hidden = !omni.value; renderOmniPop(omni.value); };
     $('#nx-search-clear').onclick = () => { omni.value = ''; $('#nx-search-clear').hidden = true; renderOmniPop(''); omni.focus(); };
     omni.onkeydown = ev => {
@@ -1161,10 +2299,17 @@
       ev.preventDefault();
       const q = omni.value.trim();
       if (!q) return;
-      const dest = engine.resolveDestination(q);
-      if (dest) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); applyDestination(dest.name); return; }
+      const isWorkMode = !evalResult?.dest1 || searchIntent === 'work';
       const pl = atlas.plates.find(x => x.name.includes(q) || x.streetName.includes(q));
-      if (pl) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); selectPlate(pl.id, true); return; }
+      const dest = engine.resolveDestination(q);
+      if (isWorkMode) {
+        if (dest) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); applyDestination(dest.name); return; }
+        if (pl) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); selectPlate(pl.id, true); return; }
+      } else {
+        // 已设上班地时搜片区，优先查看该片区详情，绝不误覆盖当前上班地！
+        if (pl) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); selectPlate(pl.id, true); return; }
+        if (dest) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); applyDestination(dest.name); return; }
+      }
       showToast(`未匹配到「${q}」`);
     };
 
@@ -1177,16 +2322,32 @@
       $('#nx-more-btn').setAttribute('aria-expanded', String(open));
     };
 
-    const toggleCond = () => { condOpen = !condOpen; syncControls(); };
+    const toggleCond = () => {
+      condOpen = !condOpen;
+      syncControls();
+      if (isMobile() && evalResult) renderMapNow();
+    };
     $('#nx-cond-trigger').onclick = toggleCond;
-    $('#nx-cond-toggle-mob').onclick = toggleCond;
+    $('#nx-cond-apply').onclick = () => {
+      condOpen = false;
+      sideTab = 'top';
+      resultFreshPulse = true;
+      if (isMobile() && evalResult?.dest1) mobTab = 'top';
+      if (hasAnySelection()) {
+        clearSelection();
+      } else {
+        refresh();
+      }
+      const body = $('#nx-sheet-body');
+      if (body) body.scrollTop = 0;
+    };
 
     $('#nx-side-close').onclick = () => { sideCollapsed = true; refresh(); };
     $('#nx-side-open').onclick = () => { sideCollapsed = false; refresh(); };
 
-    $('#nx-limit-range').oninput = e => store.patch({ limit: Number(e.target.value), status: '' });
-    $('#nx-sqm-input').oninput = e => store.patch({ sqm: Math.max(0, Number(e.target.value) || 0), status: '' });
-    $('#nx-budget-input').onchange = e => store.patch({ budget: Math.max(0, Number(e.target.value) || 0), status: '' });
+    $('#nx-limit-range').oninput = e => { resultFreshPulse = true; store.patch({ limit: Number(e.target.value), status: '' }); };
+    $('#nx-sqm-input').oninput = e => { resultFreshPulse = true; store.patch({ sqm: Math.max(0, Number(e.target.value) || 0), status: '' }); };
+    $('#nx-budget-input').onchange = e => { resultFreshPulse = true; store.patch({ budget: Math.max(0, Number(e.target.value) || 0), status: '' }); };
     $('#nx-work2-input').onchange = e => {
       const raw = e.target.value.trim();
       if (!raw) { store.patch({ work2: '', status: '' }); return; }
@@ -1195,152 +2356,214 @@
     };
     $('#nx-limit2-input').onchange = e => store.patch({ limit2: Math.max(0, Number(e.target.value) || 0), status: '' });
     $('#nx-reset-all').onclick = () => {
-      store.patch({ budget: 0, sqm: 0, mode: 'rail', peak: false, limit: 50, work2: '', limit2: 0, oppOnly: false, status: '已重置筛选条件' });
-    };
-
-    $('#nx-top-view').addEventListener('change', ev => {
-      const inp = ev.target.closest('[data-weight]');
-      if (inp) store.setWeight(inp.dataset.weight, inp.value);
-    });
-
-    $('#nx-radial-btn').onclick = () => {
-      const nextRadial = !(state.layout === 'radial' && state.layers?.commute);
+      resultFreshPulse = true;
       store.patch({
-        layout: nextRadial ? 'radial' : 'geo',
-        layers: { ...state.layers, commute: true },
-        fillLayer: nextRadial ? 'commute' : 'score',
-        status: '',
+        budget: 0, sqm: 35, mode: 'rail', peak: true, limit: 50,
+        work2: '', limit2: 0, oppOnly: false,
+        profile: 'balanced', weights: { ...store.PROFILES[0].weights },
+        status: '已恢复默认条件（35㎡ · 早高峰）',
       });
     };
 
+    $('#nx-weights-box').addEventListener('input', ev => {
+      const inp = ev.target.closest('[data-weight]');
+      if (inp) { resultFreshPulse = true; store.setWeight(inp.dataset.weight, inp.value); }
+    });
+
+    const topViewEl = $('#nx-top-view');
+    if (topViewEl) {
+      topViewEl.addEventListener('pointerover', ev => {
+        if (ev.pointerType !== 'mouse') return;
+        const hit = ev.target.closest?.('[data-pick-plate]');
+        setListHoverPlate(hit ? hit.dataset.pickPlate : '');
+      });
+      topViewEl.addEventListener('pointerleave', () => setListHoverPlate(''));
+    }
+
+    document.addEventListener('keydown', ev => {
+      if (ev.key !== 'Escape') return;
+      const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
+      if (anyPopOpen) { closePopovers(); return; }
+      if (hasAnySelection()) { ev.preventDefault(); clearSelection(); }
+    });
+
     document.body.addEventListener('click', ev => {
-      if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap')) closePopovers();
-      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-toggle-weights],[data-toggle-cond],[data-toggle-opp],[data-toggle-hub],[data-toggle-ref],[data-set-work],[data-set-work2],[data-clear-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-fill-layer],[data-aff-filter],[data-trend-kind],[data-toggle-macro],[data-close-macro],[data-macro],[data-toggle-overlay],[data-map-filter],[data-map-preset],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric]');
+      if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,[data-change-work],[data-prompt-work]')) closePopovers();
+      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img]');
       if (!el) {
-        if (ev.target === $('#nx-svg')) clearSelection();
+        if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
-      if (d.sideTab) { sideTab = d.sideTab; clearSelection(); renderSheets(); return; }
+      if (d.sideTab) {
+        sideTab = d.sideTab;
+        clearSelection();
+        renderSheets();
+        const body = $('#nx-sheet-body');
+        if (body) body.scrollTop = 0;
+        return;
+      }
       if (d.mobTab) { mobTab = d.mobTab; condOpen = false; clearSelection(); refresh(); return; }
       if (d.jumpMap) { mobTab = 'map'; selectPlate(d.jumpMap, true); return; }
-      if ('toggleWeights' in d) { weightsOpen = !weightsOpen; renderTopView(); return; }
+      if (d.browseSort) { browseSort = d.browseSort; renderTopView(); return; }
       if ('toggleCond' in d) { toggleCond(); return; }
-      if ('toggleOpp' in d) { store.patch({ oppOnly: !state.oppOnly, status: !state.oppOnly ? '已筛选：仅看具备议价空间的片区' : '' }); return; }
-      if (d.toggleHub) { store.toggleUsedHub(d.toggleHub); return; }
-      if (d.toggleRef) {
-        const nextRef = state.referenceId === d.toggleRef ? '' : d.toggleRef;
-        const rPl = engine.plateById.get(d.toggleRef);
-        store.patch({ referenceId: nextRef, status: nextRef ? `已设为对比基准：${rPl?.name || d.toggleRef}` : '已取消对比基准' });
-        return;
-      }
+      if ('toggleOpp' in d) { resultFreshPulse = true; store.patch({ oppOnly: !state.oppOnly, status: !state.oppOnly ? '已筛选：仅看具备议价空间的片区' : '' }); return; }
       if (d.setWork) { omni.value = ''; $('#nx-search-clear').hidden = true; closePopovers(); applyDestination(d.setWork); return; }
-      if (d.setWork2) { closePopovers(); store.patch({ work2: d.setWork2, selectedLandmarkId: '', status: `备选地：${d.setWork2}` }); return; }
-      if ('clearWork' in d) { store.patch({ work: '', layout: 'geo', status: '已清除目的地' }); return; }
-      if ('promptWork' in d) { omni.focus(); return; }
-      if (d.mode) { store.patch({ mode: d.mode, status: '' }); return; }
-      if (d.peak !== undefined) { store.patch({ peak: d.peak === '1', status: d.peak === '1' ? '已切至早高峰估时' : '已切回平峰基准' }); return; }
-      if (d.track) { closePopovers(); store.setHousingTrack(d.track); return; }
-      if (d.sqmQuick !== undefined) { store.patch({ sqm: Number(d.sqmQuick) || 0, status: '' }); return; }
-      if (d.fillLayer) {
-        if (state.macroOpen && microCamera) { map.camera.restore(microCamera); microCamera = null; }
-        store.setFillLayer(d.fillLayer);
-        return;
-      }
-      if (d.affFilter !== undefined) { store.patch({ affFilter: d.affFilter, status: '' }); return; }
-      if (d.trendKind) { store.patch({ trendKind: d.trendKind, status: '' }); return; }
-      if ('toggleMacro' in d) {
-        if (!state.macroOpen) {
-          if (map.camera.viewport().k > 1.8) microCamera = map.camera.snapshot();
-          map.camera.reset();
-          store.patch({ macroOpen: true, selectedDistrict: '', status: '' });
-        } else {
-          if (microCamera) { map.camera.restore(microCamera); microCamera = null; }
-          store.patch({ macroOpen: false, selectedDistrict: '', status: '' });
+      if (d.setWork2) { closePopovers(); store.patch({ work2: d.setWork2, selectedLandmarkId: '', status: `备选工作地：${d.setWork2}` }); return; }
+      if ('clearWork' in d) { searchIntent = 'work'; store.patch({ work: '', layout: 'geo', status: '已清除上班地' }); return; }
+      if ('changeWork' in d || 'promptWork' in d) { promptWorkSelect(); return; }
+      if (d.mode) { resultFreshPulse = true; store.patch({ mode: d.mode, status: '' }); return; }
+      if (d.peak !== undefined) { resultFreshPulse = true; store.patch({ peak: d.peak === '1', status: d.peak === '1' ? '已切至早高峰估时' : '已切至平时通勤估时' }); return; }
+      if (d.track) {
+        closePopovers();
+        if (hasAnySelection()) clearSelection();
+        store.setHousingTrack(d.track);
+        if (d.track === 'affordable' && (map.camera.snapshot().zoom > 1.35 || map.camera.viewport().k > 1.8)) {
+          fitIntoSafeArea(map.world, false);
+          renderMapNow();
         }
         return;
       }
-      if ('closeMacro' in d) {
-        if (microCamera) { map.camera.restore(microCamera); microCamera = null; }
-        store.patch({ macroOpen: false, selectedDistrict: '', status: '' });
+      if (d.sqmQuick !== undefined) { resultFreshPulse = true; store.patch({ sqm: Number(d.sqmQuick) || 0, status: '' }); return; }
+      if (d.budgetQuick !== undefined) { resultFreshPulse = true; store.patch({ budget: Number(d.budgetQuick) || 0, status: '' }); return; }
+      if (d.fillLayer) {
+        if (!evalResult.dest1 && (d.fillLayer === 'score' || d.fillLayer === 'commute')) {
+          promptWorkSelect();
+          return;
+        }
+        if (state.macroOpen && microCamera) { map.camera.restore(microCamera); microCamera = null; }
+        store.patch({
+          macroOpen: false, layout: 'geo', fillLayer: d.fillLayer,
+          layers: { ...state.layers, [d.fillLayer]: true, trend: false, premium: false, density: false },
+          status: '',
+        });
         return;
       }
+      if (d.affFilter !== undefined) { store.patch({ affFilter: d.affFilter, status: '' }); return; }
+      if ('dismissAffIntro' in d) {
+        affIntroDismissed = true;
+        try { global.localStorage?.setItem('shenzhen-rent-atlas.v15.affIntroDismissed', '1'); } catch {}
+        renderTopView();
+        return;
+      }
+      if (d.trendKind) { store.patch({ trendKind: d.trendKind, status: '' }); return; }
+      if (d.advView) { applyAdvancedView(d.advView); return; }
+      if ('exitAdv' in d || 'closeRadial' in d || 'closeMacro' in d) { exitAdvancedView(); return; }
       if (d.macro) { store.patch({ macroOpen: true, macroMetric: d.macro, status: '' }); return; }
-      if (d.toggleOverlay) { store.toggleLayer(d.toggleOverlay); return; }
-      if (d.mapFilter) { store.toggleMapFilter(d.mapFilter); return; }
-      if (d.mapPreset) { store.applyMapPreset(d.mapPreset); return; }
+      if (d.toggleOverlay) {
+        if (d.toggleOverlay === 'affordable' && state.housingTrack !== 'affordable') {
+          store.patch({ layers: { ...state.layers, affordable: !state.layers.affordable }, status: '' });
+        } else {
+          store.toggleLayer(d.toggleOverlay);
+        }
+        return;
+      }
       if (d.facFilter !== undefined) { store.patch({ facFilter: state.facFilter === d.facFilter ? '' : d.facFilter, status: '' }); return; }
       if (d.riskFilter !== undefined) { store.patch({ riskFilter: state.riskFilter === d.riskFilter ? '' : d.riskFilter, status: '' }); return; }
       if ('resetMore' in d) {
         if (microCamera) { map.camera.restore(microCamera); microCamera = null; }
         store.patch({
-          macroOpen: false,
-          fillLayer: state.housingTrack === 'affordable' ? 'affordable' : 'score',
+          macroOpen: false, layout: 'geo',
+          fillLayer: state.housingTrack === 'affordable' ? 'affordable' : (evalResult?.dest1 ? 'score' : 'rent'),
           layers: {
             ...state.layers,
             score: true, rent: true,
             trend: false, premium: false, density: false,
-            facilities: false, risks: false,
+            facilities: false, risks: false, noiseCorridors: false,
             affordable: state.housingTrack === 'affordable',
           },
           facFilter: '', riskFilter: '',
-          mapFilter: { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true },
+          mapFilter: { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true, micro: true },
           status: '已恢复默认图层显示',
         });
         return;
       }
       if (d.zoom) {
-        if (d.zoom === 'reset') { fitIntoSafeArea(map.world); map.render({ state, evalResult, store, theme, leftInset: currentLeftInset() }); }
+        if (d.zoom === 'reset') { fitIntoSafeArea(map.world); renderMapNow(); }
         else map.camera.control(d.zoom);
         return;
       }
-      if (d.profile) { store.setProfile(d.profile); return; }
-      if (d.plate || d.pickPlate) { closePopovers(); selectPlate(d.plate || d.pickPlate, !!d.pickPlate); return; }
-      if (d.landmark) { store.patch({ selectedLandmarkId: d.landmark, selectedPlateId: '', selectedAffId: '', selectedRiskId: '', selectedFacilityId: '' }); return; }
-      if (d.aff) { store.patch({ selectedAffId: d.aff, selectedPlateId: '', selectedLandmarkId: '', selectedRiskId: '', selectedFacilityId: '' }); return; }
-      if (d.district) { store.patch({ selectedDistrict: d.district, selectedPlateId: '' }); return; }
-      if (d.risk) { store.patch({ selectedRiskId: d.risk, selectedPlateId: '', selectedFacilityId: '' }); return; }
-      if (d.fac) { store.patch({ selectedFacilityId: d.fac, selectedPlateId: '', selectedRiskId: '' }); return; }
+      if (d.profile) { resultFreshPulse = true; store.setProfile(d.profile); return; }
+      if (d.noise) {
+        hideHover();
+        selectedStation = '';
+        if (!isMobile() && sideCollapsed) sideCollapsed = false;
+        store.patch({
+          selectedNoiseId: d.noise, selectedPlateId: '',
+          selectedLandmarkId: '', selectedAffId: '', selectedRiskId: '', selectedFacilityId: '', selectedDistrict: '',
+          status: '',
+        });
+        return;
+      }
+      if (d.station) { hideHover(); selectStation(d.station); return; }
+      if (d.plate || d.pickPlate) { hideHover(); closePopovers(); selectPlate(d.plate || d.pickPlate, !!d.pickPlate); return; }
+      if (d.landmark) { hideHover(); selectedStation = ''; if (!isMobile() && sideCollapsed) sideCollapsed = false; store.patch({ selectedLandmarkId: d.landmark, selectedPlateId: '', selectedAffId: '', selectedRiskId: '', selectedFacilityId: '', selectedNoiseId: '' }); return; }
+      if (d.aff) { hideHover(); closePopovers(); selectAff(d.aff); return; }
+      if (d.district) { hideHover(); selectedStation = ''; store.patch({ selectedDistrict: d.district, selectedPlateId: '', selectedNoiseId: '' }); return; }
+      if (d.risk) { hideHover(); selectedStation = ''; if (!isMobile() && sideCollapsed) sideCollapsed = false; store.patch({ selectedRiskId: d.risk, selectedPlateId: '', selectedFacilityId: '', selectedNoiseId: '' }); return; }
+      if (d.fac) { hideHover(); selectedStation = ''; if (!isMobile() && sideCollapsed) sideCollapsed = false; store.patch({ selectedFacilityId: d.fac, selectedPlateId: '', selectedRiskId: '', selectedNoiseId: '' }); return; }
       if (d.toggleSave) { store.toggleSave(d.toggleSave, d.saveName || d.toggleSave); return; }
       if ('closeDetail' in d) { clearSelection(); return; }
-      if (d.openRoomForm) { roomFormPlateId = d.openRoomForm; editingRoomId = ''; renderSheets(); return; }
-      if ('cancelRoomForm' in d) { roomFormPlateId = ''; editingRoomId = ''; renderSheets(); return; }
-      if (d.editRoom) { editingRoomId = d.editRoom; roomFormPlateId = d.plateId || state.selectedPlateId; if (roomFormPlateId) selectPlate(roomFormPlateId, false); else renderSheets(); return; }
+      const focusRoomForm = () => {
+        if (isMobile()) $('#nx-mobile-sheet')?.classList.add('sheet-tall');
+        requestAnimationFrame(() => {
+          const rf = document.querySelector('[data-room-form]');
+          if (rf && typeof rf.scrollIntoView === 'function') rf.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      };
+      if (d.openRoomForm) {
+        roomFormPlateId = d.openRoomForm;
+        editingRoomId = '';
+        roomFormPrefill = d.prefillTitle ? { title: d.prefillTitle + ' ', walkMin: d.prefillWalk || '' } : null;
+        if (state.selectedPlateId !== d.openRoomForm) selectPlate(d.openRoomForm, false);
+        else renderSheets();
+        focusRoomForm();
+        return;
+      }
+      if ('cancelRoomForm' in d) { roomFormPlateId = ''; roomFormPrefill = null; editingRoomId = ''; renderSheets(); return; }
+      if (d.editRoom) { editingRoomId = d.editRoom; roomFormPlateId = d.plateId || state.selectedPlateId; if (roomFormPlateId) selectPlate(roomFormPlateId, false); else renderSheets(); focusRoomForm(); return; }
       if (d.deleteRoom) { if (editingRoomId === d.deleteRoom) { editingRoomId = ''; roomFormPlateId = ''; } store.deleteRoom(d.deleteRoom); return; }
-      if (d.wlTab) { store.patch({ wlTab: d.wlTab, status: '' }); return; }
+      if (d.wlTab) { userPickedWlTab = true; store.patch({ wlTab: d.wlTab, status: '' }); return; }
       if (d.pkRoomMetric) { pkRoomMetric = d.pkRoomMetric; renderPkView(); return; }
+      if (d.copyPk) { copyPkSummary(d.copyPk); return; }
+      if (d.exportPkImg) { exportPkCompareImage(d.exportPkImg); return; }
       if ('pkAddRoom' in d) {
-        const sel = $('#nx-pk-view')?.querySelector('[data-pk-plate-select]');
-        const pid = sel?.value || evalResult.topPlates?.[0]?.plate.id || atlas.plates[0]?.id;
-        if (pid) { roomFormPlateId = pid; editingRoomId = ''; if (isMobile()) mobTab = 'map'; selectPlate(pid, true); }
+        const pid = d.pkAddRoom || evalResult.topPlates?.[0]?.plate.id || atlas.plates[0]?.id;
+        if (pid) {
+          roomFormPlateId = pid;
+          editingRoomId = '';
+          roomFormPrefill = null;
+          if (isMobile()) mobTab = 'map';
+          selectPlate(pid, true);
+          focusRoomForm();
+        }
       }
     });
 
-    // 悬停结构化片区信息卡（含涨跌、溢价、负面影响、地铁配套与右键设目的地提示）
-    const hCard = $('#nx-hover'), stageEl = $('#nx-stage'), svgEl = $('#nx-svg');
-    let lastHover = '';
-
+    // 悬停结构化片区信息卡（租客母语文案，全左键/触屏零门槛）
     function buildHoverHtml(t) {
       if (t.dataset.plate) {
         const r = evalResult.plateRowById.get(t.dataset.plate);
         if (!r) return '';
         const pl = r.plate;
         const scCls = r.fit.total >= 75 ? '' : r.fit.total >= 60 ? ' mid' : ' low';
-        const priceHead = `${r.fit.verified ? '✓' : ''}${r.fit.total}分 · ${r.estMonthly ? '约' + money(r.estMonthly) + '/月' : pl.unitPrice + '元/㎡'}`;
+        const priceHead = evalResult.dest1
+          ? `${r.fit.verified ? '✓' : ''}${r.fit.total}分 · ${fmtPriceMain(r)}`
+          : fmtPriceMain(r);
 
         const subParts = [`${pl.district}·${pl.streetName}`];
-        if (r.estMonthly) subParts.push(`${pl.unitPrice}元/㎡ × ${state.sqm}㎡`);
-        if (r.route) subParts.push(`${state.peak ? '早高峰' : '通勤'} ${r.route.minutes}分 (${r.route.label})`);
-        if (r.trend?.yoy != null) subParts.push(`近一年 ${r.trend.yoy > 0 ? '+' : ''}${r.trend.yoy}%`);
-        if (r.density != null) subParts.push(`密度 ${(r.density / 10000).toFixed(2)}万/km²(七普)`);
+        if (r.estMonthly) subParts.push(`单价 ${pl.unitPrice}元/㎡ × ${state.sqm}㎡`);
+        if (r.route) subParts.push(`${state.peak ? '上班早高峰' : '平时通勤'} ${r.route.minutes}分 (${r.route.label})`);
+        const yoyStr = fmtTrendBadge(r.trend?.yoy, 'yoy', true);
+        if (yoyStr) subParts.push(yoyStr);
+        if (r.density != null) subParts.push(`密度 ${(r.density / 10000).toFixed(2)}万/km²`);
 
-        // 片区情况条：涨跌异动、高溢价、负面影响/避坑提醒
         const alerts = [];
         for (const a of (r.alerts || []).slice(0, 2)) {
-          alerts.push(`<div class="nx-hc-alert ${esc(a.level)}"><span class="nx-hc-dot">!</span><span>${esc(a.title)}</span></div>`);
+          alerts.push(`<div class="nx-hc-alert ${esc(a.level)}"><span class="nx-hc-dot">!</span><span>${esc(cleanCopy(a.title))}</span></div>`);
         }
         if (r.premium?.status === 'premium') {
-          alerts.push(`<div class="nx-hc-alert prem"><span class="nx-hc-dot">!</span><span>同程高溢价 约¥${Math.round(r.premium.extra)}/月</span></div>`);
+          alerts.push(`<div class="nx-hc-alert prem"><span class="nx-hc-dot">!</span><span>${esc(premiumText(r.premium))}</span></div>`);
         }
         for (const rk of (r.risks || []).slice(0, 2)) {
           const shortRisk = rk.name.split(' · ')[0];
@@ -1361,12 +2584,12 @@
           `<div class="nx-hc-sub">${esc(subParts.join(' · '))}</div>` +
           (alerts.length ? `<div class="nx-hc-alerts">${alerts.slice(0, 3).join('')}</div>` : '') +
           (tags.length ? `<div class="nx-hc-tags">${tags.slice(0, 5).join('')}</div>` : '') +
-          `<div class="nx-hc-foot">左键看详情与记看房卡 · 右键设为目的地</div>`;
+          `<div class="nx-hc-foot">点击查看片区详情与看房记录</div>`;
       }
       if (t.dataset.landmark) {
         const lm = engine.landmarkById.get(t.dataset.landmark);
         if (!lm) return '';
-        return `<div class="nx-hc-head"><strong>${esc(lm.name)}</strong></div><div class="nx-hc-sub">${esc(lm.district)} · ${esc(lm.note)}</div><div class="nx-hc-foot">左键看辐射圈 · 右键设为目的地</div>`;
+        return `<div class="nx-hc-head"><strong>${esc(lm.name)}</strong></div><div class="nx-hc-sub">${esc(lm.district)} · ${esc(lm.note)}</div><div class="nx-hc-foot">点击查看通勤辐射圈或设为上班地</div>`;
       }
       if (t.dataset.aff) {
         const ar = evalResult.affRowById?.get(t.dataset.aff);
@@ -1383,7 +2606,19 @@
       }
       if (t.dataset.fac) {
         const f = engine.facById.get(t.dataset.fac);
-        return f ? `<div class="nx-hc-head"><strong>${esc(f.name)}</strong></div><div class="nx-hc-sub">${esc(FAC_CAT[f.category] || f.category)}${f.address ? ' · ' + esc(f.address) : ''}</div><div class="nx-hc-foot">右键可直接设为目的地</div>` : '';
+        return f ? `<div class="nx-hc-head"><strong>${esc(f.name)}</strong></div><div class="nx-hc-sub">${esc(FAC_CAT[f.category] || f.category)}${f.address ? ' · ' + esc(f.address) : ''}</div><div class="nx-hc-foot">点击查看详情或设为上班地</div>` : '';
+      }
+      if (t.dataset.noise) {
+        const nc = engine.noiseById?.get(t.dataset.noise);
+        if (!nc) return '';
+        return `<div class="nx-hc-head"><strong>${esc(nc.name)}</strong><span class="nx-hc-price low">${nc.kind === 'elevated_rail' ? '高架地铁' : '高架快速路'}</span></div>` +
+          `<div class="nx-hc-sub">${esc(nc.fact)}</div>` +
+          `<div class="nx-hc-foot">点击查看看房避坑建议与沿线片区</div>`;
+      }
+      if (t.dataset.station) {
+        const lns = stationLinesIndex.get(t.dataset.station) || [];
+        return `<div class="nx-hc-head"><strong>${esc(t.dataset.station)}站</strong><span class="nx-hc-price">${lns.length ? esc(lns.join('/') + '号线') : '地铁站'}</span></div>` +
+          `<div class="nx-hc-foot">点击查看站点线路或设为上班地</div>`;
       }
       if (t.dataset.district) {
         return `<div class="nx-hc-head"><strong>${esc(t.dataset.district)}</strong></div><div class="nx-hc-sub">${esc(t.getAttribute('aria-label') || '')}</div>`;
@@ -1392,10 +2627,20 @@
     }
 
     svgEl.addEventListener('pointermove', ev => {
-      if (ev.pointerType !== 'mouse' || svgEl.classList.contains('panning')) { hCard.hidden = true; lastHover = ''; return; }
-      const t = ev.target.closest?.('[data-plate],[data-landmark],[data-aff],[data-risk],[data-fac],[data-district]');
-      const key = t ? (t.dataset.plate || t.dataset.landmark || t.dataset.aff || t.dataset.risk || t.dataset.fac || t.dataset.district || '') : '';
-      if (!key) { hCard.hidden = true; lastHover = ''; return; }
+      if (ev.pointerType !== 'mouse' || svgEl.classList.contains('panning')) { hideHover(); return; }
+      const t = ev.target.closest?.('[data-noise],[data-station],[data-plate],[data-landmark],[data-aff],[data-risk],[data-fac],[data-district]');
+      const key = t ? (t.dataset.noise || t.dataset.station || t.dataset.plate || t.dataset.landmark || t.dataset.aff || t.dataset.risk || t.dataset.fac || t.dataset.district || '') : '';
+      if (!key) { hideHover(); return; }
+      const isSameSelected =
+        (t.dataset.plate && t.dataset.plate === state.selectedPlateId) ||
+        (t.dataset.station && t.dataset.station === selectedStation) ||
+        (t.dataset.aff && t.dataset.aff === state.selectedAffId) ||
+        (t.dataset.landmark && t.dataset.landmark === state.selectedLandmarkId) ||
+        (t.dataset.risk && t.dataset.risk === state.selectedRiskId) ||
+        (t.dataset.fac && t.dataset.fac === state.selectedFacilityId) ||
+        (t.dataset.noise && t.dataset.noise === state.selectedNoiseId) ||
+        (t.dataset.district && t.dataset.district === state.selectedDistrict);
+      if (isSameSelected) { hideHover(); return; }
       if (key !== lastHover) {
         lastHover = key;
         hCard.innerHTML = buildHoverHtml(t);
@@ -1413,14 +2658,16 @@
         hCard.style.top = Math.max(8, top) + 'px';
       }
     });
-    svgEl.addEventListener('pointerleave', () => { hCard.hidden = true; lastHover = ''; });
+    svgEl.addEventListener('pointerleave', hideHover);
 
-    // 地图右键任意片区 / 地标 / 配套：直接一键设为通勤目的地
+    // 静默保留 contextmenu 快捷设为上班地（老手快捷键，不在界面提示中强迫使用）
     svgEl.addEventListener('contextmenu', ev => {
-      const t = ev.target.closest?.('[data-plate],[data-landmark],[data-fac]');
+      const t = ev.target.closest?.('[data-station],[data-plate],[data-landmark],[data-fac]');
       if (!t) return;
       let targetWork = '';
-      if (t.dataset.plate) {
+      if (t.dataset.station) {
+        targetWork = t.dataset.station;
+      } else if (t.dataset.plate) {
         const pl = engine.plateById.get(t.dataset.plate);
         if (pl) targetWork = pl.name + '板块';
       } else if (t.dataset.landmark) {
@@ -1432,8 +2679,7 @@
       }
       if (!targetWork) return;
       ev.preventDefault();
-      hCard.hidden = true;
-      lastHover = '';
+      hideHover();
       applyDestination(targetWork);
     });
 
@@ -1448,8 +2694,17 @@
     sheetEl.addEventListener('pointerup', ev => {
       if (sheetStartY == null) return;
       const dy = ev.clientY - sheetStartY; sheetStartY = null;
-      if (dy > 55) { if (sheetEl.classList.contains('sheet-tall')) sheetEl.classList.remove('sheet-tall'); else clearSelection(); }
-      else if (dy < -40 || !sheetMoved) sheetEl.classList.toggle('sheet-tall');
+      if (dy > 55) {
+        if (sheetEl.classList.contains('sheet-tall')) {
+          sheetEl.classList.remove('sheet-tall');
+          setTimeout(() => renderMapNow(), 240);
+        } else {
+          clearSelection();
+        }
+      } else if (dy < -40 || !sheetMoved) {
+        sheetEl.classList.toggle('sheet-tall');
+        setTimeout(() => renderMapNow(), 240);
+      }
     });
 
     let resizeTimer = 0;
@@ -1461,15 +2716,15 @@
     if (typeof ResizeObserver === 'function') {
       let raf = 0;
       new ResizeObserver(() => {
-        if (!raf) raf = requestAnimationFrame(() => { if (evalResult) map.render({ state, evalResult, store, theme, leftInset: currentLeftInset() }); });
+        if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderMapNow(); });
       }).observe($('#nx-svg'));
     }
 
     refresh();
     requestAnimationFrame(() => {
       const initPl = state.selectedPlateId ? engine.plateById.get(state.selectedPlateId) : null;
-      fitIntoSafeArea(initPl ? initPl.bounds : map.world);
-      map.render({ state, evalResult, store, theme, leftInset: currentLeftInset() });
+      fitIntoSafeArea(initPl ? initPl.bounds : map.world, Boolean(initPl));
+      renderMapNow();
     });
   }
 

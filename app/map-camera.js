@@ -30,14 +30,15 @@ function makeMapCamera(svg, world, repaint, enabled=()=>true, fastTransform=null
   }
   function fit(box=world, opt={}) {
     invalidateRect();
+    const padT=Math.max(0, Number(opt?.padTop)||0);
     const padB=Math.max(0, Number(opt?.padBottom)||0);
     cx=(box[0]+box[2])/2;cy=(box[1]+box[3])/2;zoom=1;
     const {k,w,h}=viewport();
-    const availH=Math.max(120, h-28-padB);
+    const availH=Math.max(110, h-28-padT-padB);
     zoom=clamp(Math.min((w-28)/Math.max(18,box[2]-box[0]),availH/Math.max(16,box[3]-box[1]))/k,1,42);
-    if(padB>0){
+    if(padT>0||padB>0){
       const k2=viewport().k;
-      cy=clamp(cy+(padB/2)/k2, world[1], world[3]);
+      cy=clamp(cy+((padB-padT)/2)/k2, world[1], world[3]);
     }
   }
   function flushSettle() {

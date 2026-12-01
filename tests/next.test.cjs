@@ -31,7 +31,16 @@ function bootNext(initialStorage = {}) {
   return { store, engine, ctx };
 }
 
-test('Hyrule map + Apple UI renders clean overview pills, layer overlays, 6-type risk icons, 10-min rings & affordable view', () => {
+function makeFakeSvg(width = 1440, height = 900) {
+  return {
+    attrs: {}, innerHTML: '', classList: { toggle() {} },
+    setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {},
+    getBoundingClientRect() { return { width, height, left: 0, top: 0 }; },
+    querySelector() { return null; },
+  };
+}
+
+test('Hyrule map + Apple UI renders clean onboarding, layer overlays, temporary plate noise closure, mobile named pills & affordable track', () => {
   const { store, engine, ctx } = bootNext();
   const theme = ctx.NEXT_THEME;
   assert.equal(theme.id, 'hyrule-apple');
@@ -39,29 +48,53 @@ test('Hyrule map + Apple UI renders clean overview pills, layer overlays, 6-type
   assert.ok(ctx.NextEventIcons?.EVENT_TYPES?.works, '6-type vector risk icons should be exposed');
 
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const fakeSvg = {
-    attrs: {}, innerHTML: '', classList: { toggle() {} },
-    setAttribute(k, v) { this.attrs[k] = v; }, addEventListener() {},
-    getBoundingClientRect() { return { width: 1440, height: 900, left: 0, top: 0 }; },
-    querySelector() { return null; },
-  };
+  const fakeSvg = makeFakeSvg(1440, 900);
   const map = ctx.createNextMap(fakeSvg, atlas, engine, timing, esc);
+
+  // 0. Empty workplace onboarding: MUST NOT rank remote suburbs as #1–#3; map defaults to clean reference rent!
+  const emptyEval = engine.evaluateAll(store.state, store);
+  assert.equal(emptyEval.hasWork, false);
+  assert.equal(emptyEval.topRankById.size, 0, 'Must not crown #1–#3 before user sets a workplace');
+  assert.equal(emptyEval.topPlates.length, 0, 'topPlates must remain empty before user sets a workplace');
+  assert.equal(map.effectiveFill(store.state, emptyEval), 'rent', 'Empty workplace overview should default to reference rent colors');
+  const emptyLegend = map.render({ state: store.state, evalResult: emptyEval, store, theme, leftInset: 370 });
+  assert.doesNotMatch(fakeSvg.innerHTML, /#1\s+大运/, 'Empty workplace map must never crown remote suburb 大运 as #1');
+  assert.match(emptyLegend, /单价：/, 'Empty unit-price legend should include explicit subject prefix');
+  assert.match(emptyLegend, /&lt;55\/㎡/, 'Empty workplace legend should show unit rent scale');
+
+  // 0b. Consumer renter-language default (38㎡ 1B1L monthly estimate) shows monthly estimate legend & pills
+  store.state.sqm = 38;
+  const estEval = engine.evaluateAll(store.state, store);
+  const estLegend = map.render({ state: store.state, evalResult: estEval, store, theme, leftInset: 370 });
+  assert.match(estLegend, /估月租：/, 'Area-based rent legend should include 估月租： subject prefix');
+  assert.match(fakeSvg.innerHTML, /约¥[\d,]+/, 'Map pills should show estimated monthly rent when sqm > 0');
+
+  // 1. After setting workplace: unlocks personalized score, alert badges, beacon & #1–#3 ranks
   store.state.work = '科兴科学园';
   store.state.limit = 75;
   store.state.sqm = 50;
   const evalResult = engine.evaluateAll(store.state, store);
-
-  // 1. Default overview (score) renders Zelda parchment, alert badges, signal dots & beacon
+  assert.equal(evalResult.hasWork, true);
+  assert.equal(evalResult.topRankById.size, 3);
   const legend = map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
-  assert.match(fakeSvg.innerHTML, /fill="#ebe0c5"/);
+  assert.match(fakeSvg.innerHTML, /<rect width="100%" height="100%" fill="#ebe0c5" pointer-events="none"\/>/, 'Geo background rect must have pointer-events="none" so ocean clicks/double-taps hit #nx-svg');
   assert.match(fakeSvg.innerHTML, /class="nx-pill/);
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="nx-sig-dot"/, 'Map pills must not render cryptic bare red/green signal dots');
   assert.match(fakeSvg.innerHTML, /class="nx-alert-badge/, 'Default view should surface major surge/drop ! badges');
   assert.match(fakeSvg.innerHTML, /class="dest-beacon"/);
+  assert.match(legend, /推荐分：/);
   assert.match(legend, /≥82/);
+
+  // Macro view background rect must also have pointer-events="none"
+  store.state.macroOpen = true;
+  map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /<rect width="100%" height="100%" fill="#ebe0c5" pointer-events="none"\/>/, 'Macro background rect must have pointer-events="none"');
+  store.state.macroOpen = false;
 
   // 2. Enabling trend overlay in 图层 embeds YoY % into rent view pills without losing rent fill
   store.toggleLayer('trend');
   const trendLegend = map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  assert.match(trendLegend, /年涨跌：/);
   assert.match(trendLegend, /&lt;-8%/);
   store.setFillLayer('rent');
   map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
@@ -71,7 +104,8 @@ test('Hyrule map + Apple UI renders clean overview pills, layer overlays, 6-type
   store.toggleLayer('premium');
   const premLegend = map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
   assert.match(fakeSvg.innerHTML, /class="migration-arc"/);
-  assert.match(premLegend, /高溢价/);
+  assert.match(premLegend, /性价比：/);
+  assert.match(premLegend, /偏贵溢价/);
 
   store.toggleLayer('density');
   map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
@@ -88,36 +122,147 @@ test('Hyrule map + Apple UI renders clean overview pills, layer overlays, 6-type
   store.toggleLayer('risks');
   map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
   assert.match(fakeSvg.innerHTML, /class="event-marker"/, 'Risks overlay should render 6-type vector risk markers');
+  store.toggleLayer('risks');
 
-  // 4. Selecting a plate expands its 2-line rich info banner
+  // 4. V1.0 decoupled noiseCorridors: selecting a plate MUST NOT silently draw/open global noiseCorridors; clicking a noise chip or toggling the layer renders cleanly!
+  assert.equal(store.state.layers.noiseCorridors, false);
   store.state.selectedPlateId = 'p-pingzhou';
   map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
   assert.match(fakeSvg.innerHTML, /nx-pill is-active has-sub/, 'Selected plate should expand into 2-line rich banner');
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="noise-corridor/, 'Selecting a plate must NOT silently turn on or draw noise corridors when the layer is OFF');
+  assert.equal(store.state.layers.noiseCorridors, false, 'Selecting a plate must never mutate noiseCorridors toggle');
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="micro-block"|class="micro-pin/, 'Sparse OSM micro-blocks and floating micro-community pins must be removed');
+  assert.equal(typeof map.buildMiniSandbox, 'undefined', 'Redundant buildMiniSandbox must be removed');
+
+  // Clicking a specific noise corridor chip highlights ONLY that corridor, and clears on exit
+  store.state.selectedPlateId = '';
+  store.state.selectedNoiseId = 'exp-baoan';
+  map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /data-noise="exp-baoan"/, 'Explicitly selecting a noise corridor chip should highlight that corridor');
+  assert.doesNotMatch(fakeSvg.innerHTML, /data-noise="rail-3-elevated"/, 'Explicitly selecting one noise corridor must not show unrelated corridors');
+  store.state.selectedNoiseId = '';
+  map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="noise-corridor/, 'Clearing selectedNoiseId must remove the temporary noise corridor');
+
+  // Manual noiseCorridors layer toggle still works citywide and turns off cleanly
+  store.toggleLayer('noiseCorridors');
+  map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /data-noise="rail-4-elevated"/, 'Manual noiseCorridors toggle should render citywide elevated rail bands');
+  store.toggleLayer('noiseCorridors');
+
+  // 4b. Selecting p-hongshan at close zoom: blocked risk anchor dots MUST move into influenceLinesLayer (below green 红山6979 pill), never stamping over green label text!
+  const hsPlate = engine.plateById.get('p-hongshan');
+  assert.ok(hsPlate, 'p-hongshan plate should exist');
+  map.camera.fit(hsPlate.bounds);
+  store.state.selectedPlateId = 'p-hongshan';
+  map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
+  const hsGreenMatch = fakeSvg.innerHTML.match(/aria-label="红山6979[^"]*"[^>]*>[\s\S]*?<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)" rx="9" fill="#fffdf8"/);
+  assert.ok(hsGreenMatch, 'Selecting p-hongshan should render 红山6979 green facility pill');
+  const [, gx, gy, gw, gh] = hsGreenMatch.map(Number);
+  const hsAfterGreen = fakeSvg.innerHTML.slice(hsGreenMatch.index + hsGreenMatch[0].length);
+  for (const cm of hsAfterGreen.matchAll(/<g class="event-marker"[^>]*>([\s\S]*?)<\/g>/g)) {
+    const cDot = cm[1].match(/<circle cx="([\d.-]+)" cy="([\d.-]+)" r="4\.2"/);
+    if (cDot) {
+      const cx = Number(cDot[1]), cy = Number(cDot[2]);
+      const overlapsGreen = cx + 4.2 > gx && cx - 4.2 < gx + gw && cy + 4.2 > gy && cy - 4.2 < gy + gh;
+      assert.equal(overlapsGreen, false, `Risk anchor dot (${cx},${cy}) in top influenceLayer must not overlap 红山6979 pill [${gx},${gy},${gx + gw},${gy + gh}]`);
+    }
+  }
+  store.state.selectedPlateId = '';
+  map.camera.reset();
+
+  // 4c. Over-limit plate explicitly selected MUST still show estimated monthly rent, commute minutes & 超上限 badge (never bare 2-char name)
+  const prevLimit = store.state.limit;
+  store.state.peak = true;
+  store.state.limit = 40;
+  const tightEval = engine.evaluateAll(store.state, store);
+  assert.equal(tightEval.plateRowById.get('p-pingzhou').eligible, false, 'Pingzhou should exceed 40-min morning peak limit to Kexing');
+  store.state.selectedPlateId = 'p-pingzhou';
+  map.render({ state: store.state, evalResult: tightEval, store, theme, leftInset: 370 });
+  const pzActiveMatch = fakeSvg.innerHTML.match(/<g class="nx-pill is-active has-sub" data-plate="p-pingzhou"[\s\S]*?<\/g><\/g>/);
+  assert.ok(pzActiveMatch, 'Selected over-limit Pingzhou should render 2-line active pill');
+  assert.match(pzActiveMatch[0], /约¥[\d,]+\/月/, 'Selected over-limit plate must still display estimated monthly rent');
+  assert.match(pzActiveMatch[0], /\d+分/, 'Selected over-limit plate must still display commute minutes');
+  assert.match(pzActiveMatch[0], /超上限/, 'Selected over-limit plate sub-strip should indicate 超上限');
   store.state.selectedPlateId = '';
 
-  // 5. Radial 10-min rings & affordable track
+  // 4d. Selected metro station must render ABOVE plate pills (after all .nx-pill) so neighbor capsules never cover it
+  const pzStPlate = engine.plateById.get('p-pingzhou');
+  map.camera.fit(pzStPlate.bounds);
+  map.render({ state: store.state, evalResult: tightEval, store, theme, leftInset: 370, selectedStation: '坪洲' });
+  const lastPillIdx = fakeSvg.innerHTML.lastIndexOf('class="nx-pill');
+  const selStationIdx = fakeSvg.innerHTML.indexOf('class="metro-st-pin is-sel"');
+  assert.ok(selStationIdx > lastPillIdx && lastPillIdx > 0, 'Selected metro station marker must be layered above all plate pills');
+  map.camera.reset();
+  store.state.peak = false;
+  store.state.limit = prevLimit;
+
+  // 5. Mobile viewport: EVERY rendered plate pill must contain a real Chinese plate name (zero anonymous "69分" pills!), #1 留仙洞 stays visible with Top 1 badge, and real topInset/bottomInset prevent top/drawer clipping!
+  const mobSvg = makeFakeSvg(390, 844);
+  const mobMap = ctx.createNextMap(mobSvg, atlas, engine, timing, esc);
+  store.setFillLayer('score');
+  mobMap.render({ state: store.state, evalResult, store, theme, leftInset: 0, topInset: 236, bottomInset: 76 });
+  assert.match(mobSvg.innerHTML, /is-top1[\s\S]*?#1[\s\S]*?留仙洞/, 'Mobile 390x844 overview with Kexing workplace must keep #1 留仙洞 visible with elevated Top 1 badge');
+  const pillMatches = [...mobSvg.innerHTML.matchAll(/<g class="nx-pill[^"]*"[^>]*transform="translate\(([\d.-]+)\s+([\d.-]+)\)[^"]*"[^>]*>([\s\S]*?)<\/g>/g)];
+  assert.ok(pillMatches.length >= 4, 'Mobile overview should render multiple visible plate pills');
+  for (const m of pillMatches) {
+    const py = Number(m[2]);
+    assert.ok(py >= 230, `Mobile plate pill y=${py} must not clip behind top floating card (topInset=236)`);
+    const texts = [...m[3].matchAll(/<text[^>]*>([^<]+)<\/text>/g)].map(t => t[1]).join(' ');
+    assert.match(texts, /[\u4e00-\u9fff]{2,}/, `Mobile plate pill must retain a Chinese plate name instead of anonymous score: "${texts}"`);
+    assert.doesNotMatch(texts.trim(), /^\d+分?$/, `Mobile plate pill must never be an anonymous score-only pill: "${texts}"`);
+  }
+
+  // 5b. Mobile drawer open (topInset=220, bottomInset=420): selected plate & every visible pill must stay cleanly between top card and drawer!
+  store.state.selectedPlateId = 'p-liuxian';
+  mobMap.render({ state: store.state, evalResult, store, theme, leftInset: 0, topInset: 220, bottomInset: 420 });
+  const mobDrawerPills = [...mobSvg.innerHTML.matchAll(/<g class="nx-pill[^"]*"[^>]*transform="translate\(([\d.-]+)\s+([\d.-]+)\)[^"]*"/g)];
+  assert.ok(mobDrawerPills.length >= 1, 'Selected plate should remain visible between mobile top card and bottom drawer');
+  for (const m of mobDrawerPills) {
+    const py = Number(m[2]);
+    assert.ok(py >= 220 && py <= 424, `Mobile drawer-open pill y=${py} must stay inside safe clearance [220, 424]`);
+  }
+  store.state.selectedPlateId = '';
+
+  // 6. Radial 10-min rings & affordable track isolation + multi-district honesty
   store.toggleLayer('commute');
   store.state.layout = 'radial';
   const radEval = engine.evaluateAll(store.state, store);
   map.render({ state: store.state, evalResult: radEval, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /<rect width="100%" height="100%" fill="#ebe0c5" pointer-events="none"\/>/, 'Radial background rect must have pointer-events="none"');
   assert.match(fakeSvg.innerHTML, /10分/);
 
   store.state.layout = 'geo';
   store.setHousingTrack('affordable');
   const affEval = engine.evaluateAll(store.state, store);
+  const city894 = affEval.affRowById.get('aff-city894');
+  assert.equal(city894.project.multiDistrict, true);
+  assert.equal(city894.route, null, 'Multi-district scattered affordable batch must not fabricate a single-point commute duration');
   const affLegend = map.render({ state: store.state, evalResult: affEval, store, theme, leftInset: 370 });
   assert.match(fakeSvg.innerHTML, /class="aff-pin"/);
+  assert.match(fakeSvg.innerHTML, /多区分散/, 'Multi-district affordable batch pin must state 多区分散');
+  assert.doesNotMatch(fakeSvg.innerHTML, /大鹏[^<]*\d+分|南澳[^<]*\d+分/, 'Affordable track must not render empty suburb commute spam');
   assert.match(affLegend, /申请中/);
 });
 
-test('Built next.html obeys 3-tab bottom bar, strict compliance, valid JS syntax, offline CSP, mobile safe-area & zero missing DOM IDs', () => {
-  const html = read('next.html');
+test('Built index.html & dist/index.html obey subtraction, strict compliance (zero commercial URLs/single-listing quotes), offline CSP & zero missing DOM IDs', () => {
+  const html = read('index.html');
   assert.match(html, /Content-Security-Policy/);
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /height:\s*100dvh/);
   assert.match(html, /env\(safe-area-inset-bottom\)/);
   assert.match(html, /id="nx-sheet"/);
   assert.match(html, /id="nx-mobile-tabs"/);
+  assert.match(html, /id="nx-work-anchor"/, 'V1.0 must separate fixed workplace anchor from plate search');
+  assert.match(html, /id="nx-budget-chips"/, 'V1.0 must provide quick monthly budget chips');
+  assert.match(html, /id="nx-adv-fold"/, 'V1.0 must tuck weights & secondary workplace inside 进阶设置');
+
+  // V1.0 subtraction & anti-regression assertions
+  assert.doesNotMatch(html, /id="nx-exit-focus"|renderExitFocus|focusSnapshot/, 'V1.0 must remove modal top exit-focus bar and camera snapshot locking');
+  assert.doesNotMatch(html, /id="nx-radial-btn"/, 'V1.0 must remove top-right #nx-radial-btn and demote 时间靶图 into layer menu');
+  assert.doesNotMatch(html, /id="nx-share-btn"/, 'Unrequested top-right share button must be removed');
+  assert.doesNotMatch(html, /id="nx-cond-toggle-mob"/, 'Duplicate mobile filter button must be removed');
+  assert.doesNotMatch(html, /nx-sandbox-card|buildMiniSandbox/, 'Redundant mini sandbox must be removed');
 
   // Bottom main view bar must have strictly 3 buttons: 推荐 / 租金 / 通勤
   const viewSegMatch = html.match(/id="nx-view-seg"[^>]*>([\s\S]*?)<\/div>/);
@@ -128,6 +273,54 @@ test('Built next.html obeys 3-tab bottom bar, strict compliance, valid JS syntax
   const nextSources = ['themes.js', 'next-map.js', 'next-ui.js', 'template.html', 'next.css'].map(f => read('app/next/' + f)).join('\n');
   assert.doesNotMatch(nextSources, /zu\.ke\.com|ziroom\.com|leyoujia\.com|inboyu\.com|万科泊寓|龙湖冠寓|魔方公寓|微棠新青年|multiSourceRents/, 'Consumer UI must strictly exclude commercial platform links & brand-store quotes');
   assert.doesNotMatch(nextSources + '\n' + read('app/store.js'), /[\u{1F300}-\u{1FAFF}\u{2600}-\u{2604}\u{2607}-\u{260F}\u{2614}-\u{26FF}\u{2700}-\u{2712}\u{2714}-\u{27BF}\u{FE0F}]/u, 'Consumer UI & store must strictly avoid system color emojis');
+  assert.doesNotMatch(nextSources, /右键可直接设为|右键直接设为|右键设为/, 'V1.0 must remove all right-click gatekeeping hints');
+  assert.doesNotMatch(nextSources, /同程高溢价|邻园高溢价|平峰|data-toggle-ref|nx-ref-card|data-toggle-hub|nx-sig-dot/, 'V1.0 must eliminate jargon, parallel baseline comparison, hub-exemption button and bare signal dots');
+  assert.match(nextSources, /按单价[\s\S]*25㎡[\s\S]*35㎡[\s\S]*50㎡[\s\S]*70㎡/, 'V1.0 area shortcuts must use honest pure-area presets without misleading room-count pricing');
+  assert.match(nextSources, /早高峰[\s\S]*平时/, 'V1.0 peak switcher must use clean 早高峰 / 平时 segment');
+  assert.match(html, /id="nx-cond-apply"/, 'Condition panel must include live recommendation CTA button');
+  assert.match(nextSources, /nx-result-banner/, 'Recommendation list must feature high-priority Quest Result Banner');
+  assert.match(nextSources, /is-hover-link/, 'Recommendation list must highlight hovered plates on the map');
+  assert.doesNotMatch(nextSources, /data-pk-plate-select/, 'V1.5 must replace 117-item native plate <select> with quick search + chips');
+  assert.match(nextSources, /nx-room-more/, 'V1.5 5-second room form must tuck secondary fields into collapsible details');
+  assert.match(nextSources, /data-util-mode/, 'V1.5 5-second room form must use segmented utility mode buttons');
+  assert.match(nextSources, /data-star-key/, 'V1.5 5-second room form must use interactive 1-5 star picker');
+  assert.match(nextSources, /nx-trip-bar/, 'V1.5 watchlist must include weekend trip progress bar');
+  assert.match(nextSources, /data-copy-pk/, 'V1.5 comparison board must include local summary copy action');
+  assert.match(nextSources, /data-export-pk-img/, 'V1.5 comparison board must include local Canvas PNG export action');
+  assert.match(nextSources, /nx-aff-intro/, 'V1.5 affordable track must include plain-language intro banner');
+  assert.match(nextSources, /data-dismiss-aff-intro/, 'V1.5 affordable intro banner must be dismissible');
+  assert.match(nextSources, /收藏与看房/, 'Desktop tab must be renamed to 收藏与看房');
+  assert.match(nextSources, /收藏看房/, 'Mobile bottom tab must be renamed to 收藏看房');
+  assert.match(nextSources, /data-adv-view="radial"[^>]*>时间靶图/, 'Radial view must be tucked into 图层 -> 进阶分析视角 as 时间靶图');
+  assert.match(read('app/next/next.css'), /-webkit-line-clamp:\s*2/, '4-dim explanations should allow up to 2 lines instead of 1-line ellipsis');
+  assert.match(read('app/next/next.css'), /\[data-active-mob-tab="pk"\]\s+#nx-work-anchor/, 'Mobile 收藏看房 tab must hide redundant workplace search header');
+  assert.doesNotMatch(read('app/next/next-ui.js'), /data-map-filter|data-map-preset|地图底色/, 'Layer popover must drop 6 reference toggles and duplicate 地图底色 row');
+
+  // Full-text compliance guard across BOTH index.html AND dist/index.html (zero commercial rental platform URLs or brand quotes)
+  const commercialHostRe = /(?:58\.com|anjuke\.com|fang\.com|ke\.com|lianjia\.com|ziroom\.com|leyoujia\.com|inboyu\.com|5i5j\.com)/i;
+  const commercialNameRe = /(?:安居客|58同城|房天下|万科泊寓|龙湖冠寓|魔方公寓|微棠新青年)/;
+  const checkFiles = ['index.html'];
+  if (fs.existsSync(path.join(root, 'dist', 'index.html'))) checkFiles.push('dist/index.html');
+  for (const rel of checkFiles) {
+    const body = read(rel);
+    assert.doesNotMatch(body, commercialHostRe, `${rel} must contain ZERO commercial rental platform domains`);
+    assert.doesNotMatch(body, commercialNameRe, `${rel} must contain ZERO commercial rental platform names`);
+    const aMatch = body.match(/<script type="application\/json" id="atlas-v3-data">([\s\S]*?)<\/script>/);
+    assert.ok(aMatch, `${rel} must embed atlas-v3-data`);
+    const embeddedAtlas = JSON.parse(aMatch[1]);
+    for (const pl of embeddedAtlas.plates) {
+      assert.equal(pl.multiSourceRents, undefined, `${rel} must strip multiSourceRents from plates`);
+      for (const t of Object.values(pl.trend || {})) {
+        assert.equal(t?.url, undefined, `${rel} must strip commercial trend URLs`);
+      }
+    }
+    for (const p of embeddedAtlas.places) {
+      for (const r of p.rents || []) {
+        assert.notEqual(r.grain, 'project', `${rel} must strip single-listing project quotes so they never masquerade as plate reference intervals`);
+        assert.doesNotMatch(String(r.source || ''), commercialHostRe, `${rel} place rent source must not contain commercial platform URLs`);
+      }
+    }
+  }
 
   // Brand lockup, reserved multi-city slot, inline offline SVG favicon & pure-vector icon.svg
   const iconSvg = read('icon.svg');
@@ -144,11 +337,20 @@ test('Built next.html obeys 3-tab bottom bar, strict compliance, valid JS syntax
   const ui = read('app/next/next-ui.js');
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
   assert.equal(scripts.length, 1);
-  new vm.Script(scripts[0], { filename: 'next-inline.js' });
+  new vm.Script(scripts[0], { filename: 'flagship-inline.js' });
   assert.match(ui, /ensureModeReady/, 'next-ui.js must lazily trigger bus/drive decompression when switching modes');
-  assert.match(ui, /contextmenu/, 'next-ui.js must support right-click destination setting');
-  assert.match(ui, /data-toggle-ref/, 'next-ui.js must support baseline plate comparison');
-  assert.doesNotMatch(html, /<feMorphology|<feDropShadow/, 'next.html must eliminate CPU SVG filters feMorphology & feDropShadow for 60fps pan/zoom');
+  assert.match(ui, /contextmenu/, 'next-ui.js must silently preserve right-click shortcut for power users');
+  assert.match(ui, /selectStation/, 'next-ui.js must open a lightweight card on left-click/tap of metro stations');
+  assert.match(ui, /function hideHover\(\)/, 'next-ui.js must provide hideHover() to dismiss stuck hover cards on click/selection/Esc');
+  assert.match(ui, /年暴涨\$\{rawNum\}/, 'next-ui.js must merge surge/drop alert with trend delta to avoid duplicate percentages');
+  assert.match(ui, /cleanCopy/, 'next-ui.js must replace legacy 本板块 copy with 本片区 at render time');
+  assert.match(ui, /currentMapInsets/, 'next-ui.js must measure real mobile topInset/bottomInset for map collision avoidance');
+  assert.match(ui, /state\.sqm = 35[\s\S]*state\.peak = true/, 'next-ui.js must default first-time consumer sessions to 35㎡ & morning peak');
+  assert.match(ui, /housingTrack === 'affordable'/, 'next-ui.js renderTopView must switch list to affordable projects in affordable track');
+  const clearSelMatch = ui.match(/function clearSelection\(\)\s*\{([\s\S]*?)\n    \}/);
+  assert.ok(clearSelMatch, 'next-ui.js must define clearSelection()');
+  assert.doesNotMatch(clearSelMatch[1], /camera\.restore|fitIntoSafeArea/, 'clearSelection() must never snap or restore the map camera back to citywide');
+  assert.doesNotMatch(html, /<feMorphology|<feDropShadow/, 'index.html must eliminate CPU SVG filters feMorphology & feDropShadow for 60fps pan/zoom');
   assert.doesNotMatch(read('app/next/next.css'), /vector-effect:\s*none/, 'Panning CSS must never strip non-scaling-stroke or borders explode when zoomed in');
   assert.match(read('app/next/next-map.js'), /reuseGeo/, 'next-map.js should keep static .v3-geo DOM persistent across pan/zoom settles');
   assert.match(read('app/next/next-map.js'), /labelScaleFor/, 'next-map.js should smoothly enlarge map typography as user zooms into neighborhoods');

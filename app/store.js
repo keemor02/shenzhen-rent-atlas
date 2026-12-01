@@ -29,9 +29,9 @@
   function createStore(onChange) {
     const MARKET_COLOR_LAYERS = ['score', 'rent', 'commute', 'trend', 'premium', 'density'];
     const COLOR_LAYERS = ['score', 'rent', 'commute', 'trend', 'premium', 'affordable', 'density'];
-    const ALL_LAYERS = [...COLOR_LAYERS, 'facilities', 'risks'];
-    const MAP_FILTER_KEYS = ['hub', 'mall', 'transit', 'terrain', 'neutralEvents', 'majorAlerts'];
-    const DEFAULT_MAP_FILTER = { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true };
+    const ALL_LAYERS = [...COLOR_LAYERS, 'facilities', 'risks', 'noiseCorridors'];
+    const MAP_FILTER_KEYS = ['hub', 'mall', 'transit', 'terrain', 'neutralEvents', 'majorAlerts', 'micro'];
+    const DEFAULT_MAP_FILTER = { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true, micro: true };
 
     const state = {
       housingTrack: 'market',   // 'market'（民房/小区/公寓市场租房）| 'affordable'（政府保租房专场）
@@ -45,6 +45,7 @@
         density: false,         // 人口密度（街道级七普密度）
         facilities: false,      // 配套（商场 / 学校 / 公园标点）
         risks: false,           // 避坑（6 类公开风险标点）
+        noiseCorridors: false,  // 高架快速路与地铁高架噪声带（近景透视或手动开启）
       },
       mapFilter: { ...DEFAULT_MAP_FILTER }, // 地图物体与中立事件显隐筛选
       fillLayer: 'score',       // V5 默认按综合推荐分着色，一眼找到最适合自己的 Top 片区
@@ -84,6 +85,7 @@
       selectedRiskId: '',
       selectedFacilityId: '',
       selectedAffId: '',
+      selectedNoiseId: '',
       focusSection: '',
       seen: new Set(),
       status: '',
@@ -358,15 +360,15 @@
     function applyMapPreset(mode) {
       if (mode === 'minimal') {
         patch({
-          mapFilter: { hub: false, mall: false, transit: false, terrain: false, neutralEvents: false, majorAlerts: false },
-          layers: { ...state.layers, facilities: false, risks: false },
+          mapFilter: { hub: false, mall: false, transit: false, terrain: false, neutralEvents: false, majorAlerts: false, micro: false },
+          layers: { ...state.layers, facilities: false, risks: false, noiseCorridors: false },
           facFilter: '', riskFilter: '',
           status: '已开启极简地图：隐藏中立物体与事件，只专注片区数据',
         });
       } else {
         patch({
           mapFilter: { ...DEFAULT_MAP_FILTER },
-          layers: { ...state.layers, facilities: false, risks: false },
+          layers: { ...state.layers, facilities: false, risks: false, noiseCorridors: false },
           facFilter: '', riskFilter: '',
           status: '已恢复默认地图标点显示',
         });

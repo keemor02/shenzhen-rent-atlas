@@ -173,6 +173,8 @@
     const facById = new Map(atlas.facilities.map(f => [f.id, f]));
     const riskById = new Map(atlas.publicEvents.map(e => [e.id, e]));
     const affById = new Map((atlas.affordableProjects || []).map(a => [a.id, a]));
+    const microById = new Map((atlas.microCommunities || []).map(m => [m.id, m]));
+    const noiseById = new Map((atlas.noiseCorridors || []).map(c => [c.id, c]));
     const districtDensityByName = new Map((atlas.districts || []).map(d => [d.n, d.density]));
     const destByName = new Map(atlas.destinations.map(d => [d.name, d]));
     const locatedFacilities = (atlas.facilities || []).filter(f => validCoord(f.location?.gcj02) && osmURL(f));
@@ -1072,15 +1074,15 @@
         row.refDeltas = refRow ? compareToRef(row, refRow) : [];
       }
 
-      // V5 主线排序：严格按用户的 0–100 综合推荐分高低排列，兼顾可捡漏与低时低价
+      // V5 主线排序：设工作地后按个性化 0–100 综合推荐分高低排列并颁发 #1–#3 标识；未设终点前严禁输出远郊霸榜皇冠
       const eligiblePlates = plateRows.filter(r => r.eligible).sort((a, b) =>
         (b.fit.total - a.fit.total) ||
         (b.arbitrage.score - a.arbitrage.score) ||
         ((a.route?.minutes ?? 999) - (b.route?.minutes ?? 999)) ||
         ((a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999))
       );
-      const topPlates = eligiblePlates.slice(0, 5);
-      const topRankById = new Map(eligiblePlates.slice(0, 3).map((r, i) => [r.plate.id, i + 1]));
+      const topPlates = dest1 ? eligiblePlates.slice(0, 5) : [];
+      const topRankById = dest1 ? new Map(eligiblePlates.slice(0, 3).map((r, i) => [r.plate.id, i + 1])) : new Map();
 
       // Compute plate field-mastery status (saved / visited / avg stars across plate, child estates, or V5 inspected rooms)
       for (const row of plateRows) {
@@ -1096,10 +1098,11 @@
       }
 
       // Evaluate affordable rental housing projects (existing + upcoming) with live commute & area estimate
+      // 跨区分散配租项目（multiDistrict）不伪造单点通勤分钟，诚实留空并在界面注明多区分散
       const affordableRows = (atlas.affordableProjects || []).map(pr => ({
         project: pr,
-        route: dest1 ? routeToDest(pr.id, pr.coord, pr.station, dest1, state) : null,
-        route2: dest2 ? routeToDest(pr.id, pr.coord, pr.station, dest2, state) : null,
+        route: (dest1 && !pr.multiDistrict) ? routeToDest(pr.id, pr.coord, pr.station, dest1, state) : null,
+        route2: (dest2 && !pr.multiDistrict) ? routeToDest(pr.id, pr.coord, pr.station, dest2, state) : null,
         estMonthly: state.sqm > 0 && pr.unitPrice ? Math.round(pr.unitPrice * state.sqm) : null,
       }));
       const affRowById = new Map(affordableRows.map(r => [r.project.id, r]));
@@ -1108,7 +1111,7 @@
       }
 
       return {
-        dest1, dest2, refRow,
+        dest1, dest2, hasWork: Boolean(dest1), refRow,
         plateRows, plateRowById, placeRowById,
         affordableRows, affRowById,
         eligiblePlates, topPlates, topRankById, scoredRooms,
@@ -1163,6 +1166,7 @@
       resolveDestination, searchDestinations, nearbyFacilities, evaluateAll, landmarkAura, discoverNext,
       scoreRoom, normalizedWeights, isModeReady, ensureModeReady,
       plateById, placeById, landmarkById, eventById, policyById, facById, riskById, affById,
+      microById, noiseById,
     };
   }
 

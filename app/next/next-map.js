@@ -26,6 +26,15 @@
     school: { color: '#6b4dc4', path: 'M1 4.4L5 2.2l4 2.2-4 2.2ZM2.6 5.4v2.3L5 8.9l2.4-1.2V5.4' },
   };
 
+  // 代表住区文字参考分类标签（仅用于片区详情折叠参考，不在地图撒点）
+  const MICRO_TYPES = {
+    modernEstate: { label: '花园小区', short: '花园', color: '#1d7a46', bg: '#e6f6ec' },
+    oldEstate:    { label: '老小区',   short: '老小区', color: '#1b6fa8', bg: '#e8f4fc' },
+    village:      { label: '城中村',   short: '城中村', color: '#b86416', bg: '#fdf2e4' },
+    apartment:    { label: '公寓',     short: '公寓',   color: '#6b4dc4', bg: '#f2edff' },
+    affordable:   { label: '保租房',   short: '保租',   color: '#14848c', bg: '#e6f6f7' },
+  };
+
   function eventTypeFor(risk) {
     return ({
       '施工绕行': 'works', '工业废气': 'air', '工业异味': 'air',
@@ -52,7 +61,7 @@
     return { text, color };
   }
 
-  global.NextEventIcons = { EVENT_TYPES, METRO_COLORS, eventTypeFor, eventIconSvg, formatMetroTag };
+  global.NextEventIcons = { EVENT_TYPES, METRO_COLORS, MICRO_TYPES, eventTypeFor, eventIconSvg, formatMetroTag };
 
   function textWidth(str, fontSize) {
     let total = 0;
@@ -94,6 +103,21 @@
     ];
     const stationXY = name => engine.nodes.has(name) ? project(engine.nodes.get(name).coord) : null;
     const walkRadiusMapUnits = Math.abs((900 / 102700) * lonScale);
+
+    // 预建 352 座真实地铁站主线路色索引（用于近景地图与片区微缩沙盘站点着色）
+    const stationLinesMap = new Map();
+    for (const m of atlas.metro || []) {
+      const ln = String(m.id || '').replace(/号线$/, '');
+      for (const st of m.s || []) {
+        if (!stationLinesMap.has(st)) stationLinesMap.set(st, []);
+        const arr = stationLinesMap.get(st);
+        if (!arr.includes(ln)) arr.push(ln);
+      }
+    }
+    const stationColor = name => {
+      const lns = stationLinesMap.get(name);
+      return (lns && METRO_COLORS[lns[0]]) || '#2c7ea8';
+    };
 
     // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层
     function fastTransform(view) {
@@ -145,8 +169,16 @@
       return state.affFilter ? list.filter(a => a.project.phase === state.affFilter) : list;
     };
 
-    function plateFill(row, state, M) {
-      const fillMode = state.fillLayer || 'score';
+    // 未设上班地前，市场房主视角默认展示客观参考租金（rent），设完上班地再解锁个性化推荐分与通勤圈
+    function effectiveFill(state, evalResult) {
+      if (state.housingTrack === 'affordable') return 'affordable';
+      const fm = state.fillLayer || 'score';
+      if (!evalResult?.dest1 && (fm === 'score' || fm === 'commute')) return 'rent';
+      return fm;
+    }
+
+    function plateFill(row, state, M, evalResult) {
+      const fillMode = effectiveFill(state, evalResult);
       if (fillMode === 'affordable') {
         const list = plateAffList(row, state);
         if (!list.length) return M.affColors.none;
@@ -172,71 +204,69 @@
       return M.districtFill;
     }
 
-    function priceTextFor(row, state) {
-      if (state.sqm > 0 && row.estMonthly) return fmtShortMoney(row.estMonthly);
+    function priceTextFor(row, state, withUnit = false) {
+      if (state.sqm > 0 && row.estMonthly) return `约${fmtShortMoney(row.estMonthly)}${withUnit ? '/月' : ''}`;
       return row.plate.unitPrice ? `${row.plate.unitPrice}/㎡` : '';
     }
 
     // 概览主指标（严格克制，由底图主视图 + 图层开关联合决定）
-    function overviewMetric(row, state) {
-      const fm = state.fillLayer || 'score';
+    function overviewMetric(row, state, evalResult) {
+      const fm = effectiveFill(state, evalResult);
       const L = state.layers || {};
       if (state.housingTrack === 'affordable' || fm === 'affordable') {
         const list = plateAffList(row, state);
-        const segs = [];
-        if (list.length) segs.push(`${list.length}保租`);
-        if (L.commute && row.route) segs.push(`${row.route.minutes}分`);
-        return { text: segs.join('·'), tone: list.length ? 'good' : 'sub', dot: '' };
+        // 保租房专场下，无项目的远郊空白片区绝不渲染 313分/464分 等通勤噪点
+        if (!list.length) return { text: '', tone: 'sub' };
+        return { text: `${list.length}保租`, tone: 'good' };
       }
-      if (!row.eligible) return { text: '', tone: 'sub', dot: '' };
+      if (!row.eligible) return { text: '', tone: 'sub' };
 
       const tv = trendValFor(row, state);
       const isPrem = row.premium?.status === 'premium';
       const isOpp = row.arbitrage?.status === 'opportunity';
-      const topAlert = row.alerts?.find(a => a.priority >= 2) || null;
-      const showAlerts = state.mapFilter?.majorAlerts !== false;
-      const sigDot = (!showAlerts && topAlert) ? '' : (isPrem ? 'warm' : (isOpp ? 'good' : ''));
 
       const trendBit = (L.trend && tv != null && Math.abs(tv) >= 0.5)
         ? `${tv > 0 ? '↑' : '↓'}${Math.abs(tv) >= 10 ? Math.round(Math.abs(tv)) : Number(Math.abs(tv).toFixed(1))}%`
         : '';
 
       if (fm === 'trend') {
-        if (tv == null) return { text: '', tone: 'sub', dot: '' };
-        return { text: fmtTrendSigned(tv), tone: tv > 0 ? 'warm' : tv < 0 ? 'good' : 'sub', dot: '' };
+        if (tv == null) return { text: '', tone: 'sub' };
+        return { text: fmtTrendSigned(tv), tone: tv > 0 ? 'warm' : tv < 0 ? 'good' : 'sub' };
       }
       if (fm === 'premium') {
-        if (isPrem) return { text: `贵¥${Math.round(row.premium.extra)}`, tone: 'warm', dot: '' };
-        if (isOpp) return { text: '可捡漏', tone: 'good', dot: '' };
-        if (row.premium?.status === 'direct') return { text: '步行圈', tone: 'sub', dot: '' };
+        if (isPrem) return { text: `贵¥${Math.round(row.premium.extra)}`, tone: 'warm' };
+        if (isOpp) return { text: '可捡漏', tone: 'good' };
+        if (row.premium?.status === 'direct') return { text: '步行圈', tone: 'sub' };
       }
       if (fm === 'density') {
-        return row.density != null ? { text: `${(row.density / 10000).toFixed(1)}万`, tone: 'sub', dot: '' } : { text: '', tone: 'sub', dot: '' };
+        return row.density != null ? { text: `${(row.density / 10000).toFixed(1)}万`, tone: 'sub' } : { text: '', tone: 'sub' };
       }
       if (fm === 'rent') {
         const base = priceTextFor(row, state);
         if (base && trendBit) {
-          return { text: `${base} ${trendBit}`, tone: tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub', dot: sigDot };
+          return { text: `${base} ${trendBit}`, tone: tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub' };
         }
-        return { text: base, tone: 'sub', dot: sigDot };
+        return { text: base, tone: 'sub' };
       }
       if (fm === 'commute' && row.route) {
-        return { text: trendBit ? `${row.route.minutes}分 ${trendBit}` : `${row.route.minutes}分`, tone: trendBit ? (tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub') : 'sub', dot: sigDot };
+        return { text: trendBit ? `${row.route.minutes}分 ${trendBit}` : `${row.route.minutes}分`, tone: trendBit ? (tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub') : 'sub' };
       }
-      if (row.fit?.total != null) {
-        return { text: trendBit ? `${row.fit.total}分 ${trendBit}` : `${row.fit.total}分`, tone: trendBit ? (tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub') : 'sub', dot: sigDot };
+      if (evalResult?.dest1 && row.fit?.total != null) {
+        return { text: trendBit ? `${row.fit.total}分 ${trendBit}` : `${row.fit.total}分`, tone: trendBit ? (tv >= 5 ? 'warm' : tv <= -2 ? 'good' : 'sub') : 'sub' };
       }
-      return { text: priceTextFor(row, state), tone: 'sub', dot: sigDot };
+      return { text: priceTextFor(row, state), tone: 'sub' };
     }
 
-    // Apple 极简胶囊 + 图层严格可控 + 三级响应式降级（空间不足时优先缩减副条/次要字段，绝不轻易隐藏片区）
-    function buildPlatePill(row, px, py, state, M, k, reserve, forceReserve, topRank, focusedId, isCompact) {
+    // Apple 极简胶囊 + 图层严格可控 + 三级响应式降级（空间不足时降级为短地名，严禁裁剪成匿名裸分！）
+    function buildPlatePill(row, px, py, state, evalResult, M, k, reserve, forceReserve, topRank, focusedId, isCompact, safeBox) {
       const pl = row.plate;
       const L = state.layers || {};
       const active = pl.id === focusedId;
       const saved = row.mastery?.saved;
       const visited = row.mastery?.visited;
-      const isAffOnly = state.housingTrack === 'affordable' || state.fillLayer === 'affordable';
+      const hasWork = Boolean(evalResult?.dest1);
+      const effFill = effectiveFill(state, evalResult);
+      const isAffOnly = state.housingTrack === 'affordable' || effFill === 'affordable';
       const isPrem = row.premium?.status === 'premium';
       const isOpp = row.arbitrage?.status === 'opportunity';
       const isWalk = row.premium?.status === 'direct';
@@ -245,7 +275,7 @@
       const topAlert = showAlerts ? (row.alerts?.find(a => a.priority >= 2) || null) : null;
       const baseScale = labelScaleFor(k, isCompact);
 
-      const mObj = overviewMetric(row, state);
+      const mObj = overviewMetric(row, state, evalResult);
 
       // 超出当前预算/通勤条件的片区：近景放大时保留克制的半透明片区名标，避免变成无名灰块
       if (!isAffOnly && !row.eligible && !active && !saved && topRank === 0) {
@@ -266,24 +296,46 @@
       }
 
       // 严格遵循图层面板开关：人口密度 / 溢价捡漏 / 避坑图标关闭后即真正隐藏，不再被缩放强行常驻
-      const wantDensity = !isAffOnly && row.eligible && row.density != null && (L.density || state.fillLayer === 'density');
-      const wantPremChip = !isAffOnly && row.eligible && (isPrem || isOpp || isWalk) && (L.premium || state.fillLayer === 'premium' || active);
+      // 主动选中超上限片区时，黑标牌依然完整展示估算月租、通勤分钟与「超上限」副条，不再只剩 2 个字
+      const wantDensity = !isAffOnly && row.eligible && row.density != null && (L.density || effFill === 'density');
+      const wantPremChip = !isAffOnly && row.eligible && (isPrem || isOpp || isWalk) && (L.premium || effFill === 'premium' || active);
       const filteredRisks = (row.risks || []).filter(rk => !state.riskFilter || eventTypeFor(rk) === state.riskFilter);
-      const wantRisks = !isAffOnly && row.eligible && filteredRisks.length > 0 && (L.risks || active);
-      const richHead = !isAffOnly && row.eligible && (k >= 2.35 || active);
-      const wantSubStrip = !isAffOnly && row.eligible && (
-        active || wantDensity || wantPremChip || wantRisks ||
-        (k >= 2.6 && (pl.lines?.length || (k >= 3.2 && pl.facCats?.length) || visited))
+      const wantRisks = !isAffOnly && (row.eligible || active) && filteredRisks.length > 0 && (L.risks || active);
+      const richHead = !isAffOnly && ((row.eligible && k >= 2.35) || active);
+      const wantSubStrip = !isAffOnly && (
+        active ||
+        (row.eligible && (
+          wantDensity || wantPremChip || wantRisks ||
+          (k >= 2.6 && (pl.lines?.length || (k >= 3.2 && pl.facCats?.length) || visited))
+        ))
       );
 
       if (!active && !mObj.text && !saved && topRank === 0 && !wantSubStrip) return '';
 
-      const bg = active ? M.activePillBg : M.pillBg;
-      const border = active ? M.activePillBorder : (isPrem && L.premium ? M.pillWarm : isOpp && L.premium ? M.pillGood : M.pillBorder);
+      const isTop3 = topRank > 0 && !active;
+      const isTop1 = topRank === 1 && !active;
+      const bg = active ? M.activePillBg : (isTop1 ? '#effaf3' : isTop3 ? '#f5fcf7' : M.pillBg);
+      const border = active
+        ? M.activePillBorder
+        : (isTop1 ? '#1d7a46' : isTop3 ? '#2c8250' : (isPrem && L.premium ? M.pillWarm : isOpp && L.premium ? M.pillGood : M.pillBorder));
+      const strokeW = active ? 1.5 : (isTop1 ? 1.65 : isTop3 ? 1.3 : 0.9);
+      const shadowCol = isTop3 ? 'rgba(29,122,70,0.20)' : 'rgba(47,38,27,0.13)';
+      const topCls = isTop1 ? ' is-top3 is-top1' : (isTop3 ? ' is-top3' : '');
       const tc = active ? M.activePillText : (row.eligible ? M.pillText : M.radialText);
-      const fs = active ? 11.2 : 10.5;
-      const headH = active ? 23 : 20.5;
+      const fs = active ? 11.2 : (isTop1 ? 10.9 : 10.5);
+      const headH = active ? 23 : (isTop3 ? 22 : 20.5);
       const aria = `${pl.district}·${pl.name}片区${mObj.text ? ' · ' + mObj.text : ''}`;
+      const renderRankChip = (xPos) => {
+        if (!topRank || saved) return { w: 0, svg: '' };
+        const badgeBg = active ? (topRank === 1 ? '#d99a1e' : '#2d8654') : (topRank === 1 ? '#c88a12' : '#1d7a46');
+        const badgeInk = active && topRank === 1 ? '#1d160b' : '#ffffff';
+        const bw = 20, bh = 14.5;
+        return {
+          w: bw + 5,
+          svg: `<rect x="${xPos.toFixed(1)}" y="${((headH - bh) / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="7.2" fill="${badgeBg}"/>` +
+            `<text class="no-stroke" x="${(xPos + bw / 2).toFixed(1)}" y="${(headH / 2 + 3.2).toFixed(1)}" text-anchor="middle" fill="${badgeInk}" font-size="9" font-weight="800">#${topRank}</text>`,
+        };
+      };
 
       const buildAlert = (headXNum, hw) => {
         if (!topAlert || !row.eligible) return '';
@@ -295,28 +347,52 @@
 
       const placeBox = (wLocal, hLocal, scale, triesList) => {
         const sw = wLocal * scale, sh = hLocal * scale;
-        const bx0 = px - sw / 2, by0 = py - sh / 2;
+        let bx0 = px - sw / 2, by0 = py - sh / 2;
         if (active) {
+          if (isCompact && safeBox) {
+            const minX = 8, maxX = Math.max(minX, safeBox.w - sw - 8);
+            const minY = safeBox.safeTop + 4;
+            const maxY = Math.max(minY, safeBox.safeBottomY - sh - 4);
+            bx0 = Math.max(minX, Math.min(maxX, bx0));
+            by0 = Math.max(minY, Math.min(maxY, by0));
+          }
           forceReserve(bx0, by0, sw, sh);
-          return [bx0, by0];
+          return [bx0, by0, 0, 0];
         }
         const hit = triesList.find(([ox, oy]) => reserve(bx0 + ox * scale, by0 + oy * scale, sw, sh));
-        return hit ? [bx0 + hit[0] * scale, by0 + hit[1] * scale] : null;
+        return hit ? [bx0 + hit[0] * scale, by0 + hit[1] * scale, hit[0], hit[1]] : null;
+      };
+
+      const TOP_TRIES = [
+        [0, 0], [-20, 0], [0, -18], [0, 18], [20, 0],
+        [0, -34], [0, 34], [-44, -22], [44, -22], [-44, 22], [44, 22],
+        [-54, 0], [54, 0], [0, -48], [0, 48], [-32, -42], [32, -42], [-32, 42], [32, 42],
+        [-66, -34], [66, -34], [-66, 34], [66, 34], [0, -64], [0, 64],
+      ];
+
+      const buildLeader = (wLocal, hLocal, scale, bx, by, ox, oy) => {
+        if (topRank <= 0 || Math.hypot(ox, oy) < 20) return '';
+        const ax = (px - bx) / scale, ay = (py - by) / scale;
+        const cxL = wLocal / 2, cyL = hLocal / 2;
+        return `<line x1="${ax.toFixed(1)}" y1="${ay.toFixed(1)}" x2="${cxL.toFixed(1)}" y2="${cyL.toFixed(1)}" stroke="${M.pillBorder}" stroke-width="1" stroke-dasharray="2.5 2" opacity="0.82" pointer-events="none"/>` +
+          `<circle cx="${ax.toFixed(1)}" cy="${ay.toFixed(1)}" r="2.6" fill="${M.pillText}" stroke="#ffffff" stroke-width="1" pointer-events="none"/>`;
       };
 
       // -------- Tier 1: 完整富信息双行卡（优先展示；空间不够时优雅降级到 Tier 2 而非隐藏片区） --------
       if (richHead || wantSubStrip) {
         let headW = 0, headInner = '';
         if (richHead) {
-          const nameTxt = `${saved ? '★ ' : (topRank > 0 ? `#${topRank} ` : '')}${pl.name}`;
+          const rkBadge = renderRankChip(6);
+          const nameTxt = `${saved ? '★ ' : ''}${pl.name}`;
           const nameW = textWidth(nameTxt, fs);
-          const scVal = row.fit?.total;
+          const nameX = rkBadge.w ? 6 + rkBadge.w : 8;
+          const scVal = (hasWork && row.eligible) ? row.fit?.total : null;
           const scTxt = scVal != null ? `${row.fit.verified ? '✓' : ''}${scVal}分` : '';
           const scW = scTxt ? Math.ceil(textWidth(scTxt, 9.4) + 9) : 0;
 
           const rSegs = [], rSvgSegs = [];
-          const pTxt = priceTextFor(row, state);
-          const showTrendInline = (L.trend || state.fillLayer === 'trend' || active) && tv != null && Math.abs(tv) >= 0.5;
+          const pTxt = priceTextFor(row, state, true);
+          const showTrendInline = (L.trend || effFill === 'trend' || active) && tv != null && Math.abs(tv) >= 0.5;
           const tStr = showTrendInline ? fmtTrendSigned(tv) : '';
           const tCol = active ? (tv > 0 ? '#ffb39b' : '#80f0b4') : (tv > 0 ? M.pillWarm : M.pillGood);
 
@@ -340,11 +416,11 @@
 
           const rightPlain = rSegs.join(' · ');
           const rightW = rightPlain ? textWidth(rightPlain, 10) + 10 : 0;
-          headW = Math.ceil(nameW + (scW ? scW + 6 : 0) + rightW + 16);
+          headW = Math.ceil(nameX + nameW + (scW ? scW + 6 : 0) + rightW + 8);
 
-          const scBg = active ? '#38383a' : scVal >= 82 ? '#e3f5ea' : scVal >= 72 ? '#e7f4f1' : scVal >= 60 ? '#fbf1da' : '#fceae7';
-          const scTc = active ? '#9ef2c3' : scVal >= 82 ? '#166b3c' : scVal >= 72 ? '#185e52' : scVal >= 60 ? '#8c5a08' : '#b03320';
-          const scX = 8 + nameW + 5;
+          const scBg = active ? '#38383a' : scVal >= 82 ? '#d9f2e3' : scVal >= 72 ? '#e2f3ec' : scVal >= 60 ? '#fbf1da' : '#fceae7';
+          const scTc = active ? '#9ef2c3' : scVal >= 82 ? '#146237' : scVal >= 72 ? '#175d46' : scVal >= 60 ? '#8c5a08' : '#b03320';
+          const scX = nameX + nameW + 5;
           const scSvg = scTxt
             ? `<rect x="${scX.toFixed(1)}" y="${((headH - 14) / 2).toFixed(1)}" width="${scW}" height="14" rx="4" fill="${scBg}"/>` +
               `<text class="no-stroke" x="${(scX + scW / 2).toFixed(1)}" y="${(headH / 2 + 3.2).toFixed(1)}" text-anchor="middle" fill="${scTc}" font-size="9.4" font-weight="750">${esc(scTxt)}</text>`
@@ -352,26 +428,34 @@
           const rightCol = active ? M.activePillSub : M.pillSub;
           const sepSvg = `<tspan fill="${active ? '#8e8e93' : '#9c8f7d'}"> · </tspan>`;
 
-          headInner = `<text class="no-stroke" x="8" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="700">${esc(nameTxt)}</text>` +
+          headInner = rkBadge.svg +
+            `<text class="no-stroke" x="${nameX.toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="700">${esc(nameTxt)}</text>` +
             scSvg +
             (rightPlain ? `<text class="no-stroke" x="${(headW - 8).toFixed(1)}" y="${(headH / 2 + 3.4).toFixed(1)}" text-anchor="end" fill="${rightCol}" font-size="10" font-weight="650">${rSvgSegs.join(sepSvg)}</text>` : '');
         } else {
           // 图层触发副条时的精简主行
-          const prefix = saved ? '★ ' : (topRank > 0 ? `#${topRank} ` : '');
+          const rkBadge = renderRankChip(5.5);
+          const prefix = saved ? '★ ' : '';
           const shortName = k < 2.2 ? String(pl.name || '').split('·')[0] : pl.name;
           const metric = mObj.text;
-          const fullTxt = `${prefix}${shortName}${metric ? '  ' + metric : ''}`;
-          headW = Math.ceil(textWidth(fullTxt, fs) + 14);
+          const nameX = rkBadge.w ? 5.5 + rkBadge.w : 7;
+          const labelW = textWidth(prefix + shortName, fs);
+          const metricW = metric ? textWidth(metric, fs) + 8 : 0;
+          headW = Math.ceil(nameX + labelW + metricW + 7);
           const subCol = active ? M.activePillSub : (mObj.tone === 'good' ? M.pillGood : mObj.tone === 'warm' ? M.pillWarm : M.pillSub);
-          headInner = `<text class="no-stroke" x="7" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="650">${esc(prefix + shortName)}</text>` +
+          headInner = rkBadge.svg +
+            `<text class="no-stroke" x="${nameX.toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="${isTop3 ? 700 : 650}">${esc(prefix + shortName)}</text>` +
             (metric ? `<text class="no-stroke" x="${(headW - 7).toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" text-anchor="end" fill="${subCol}" font-size="${fs}" font-weight="750">${esc(metric)}</text>` : '');
         }
 
-        // 副行（地铁/人口密度/配套图标/溢价捡漏/避坑）
+        // 副行（超上限提示/地铁/人口密度/配套图标/溢价捡漏/避坑）
         let subSvg = '', subW = 0, subH = 0;
         const subFs = 9.3;
         if (wantSubStrip) {
           const items = [];
+          if (active && !row.eligible) {
+            items.push({ kind: 'chip', text: '超上限', bg: '#5c261e', tc: '#ffc4b8', w: 38 });
+          }
           if (k >= 2.6 || active) {
             const mt = formatMetroTag(pl.lines);
             if (mt) items.push({ kind: 'metro', text: mt.text, dot: mt.color, w: Math.ceil(textWidth(mt.text, subFs) + 13) });
@@ -387,7 +471,7 @@
               if (cats.has(ck)) items.push({ kind: 'glyph', g: BUFF_GLYPHS[ck], w: 10 });
             }
           }
-          if (wantPremChip && state.fillLayer !== 'premium') {
+          if (wantPremChip && effFill !== 'premium') {
             if (isPrem) {
               const pTxt = `贵¥${Math.round(row.premium.extra)}`;
               items.push({ kind: 'chip', text: pTxt, bg: active ? '#5c261e' : '#fbe9e6', tc: active ? '#ffc4b8' : M.pillWarm, w: Math.ceil(textWidth(pTxt, subFs) + 9) });
@@ -446,12 +530,14 @@
 
         const totalW = Math.max(headW, subW);
         const totalH = headH + (subH ? subH + 1.5 : 0);
-        const t1Tries = (topRank > 0 || saved || topAlert)
-          ? [[0, 0], [-20, 0], [0, -16], [0, 16], [20, 0], [-22, -14]]
-          : [[0, 0], [0, -14], [0, 14]];
+        const t1Tries = topRank > 0
+          ? TOP_TRIES
+          : (saved || topAlert)
+            ? [[0, 0], [-20, 0], [0, -16], [0, 16], [20, 0], [-22, -14]]
+            : [[0, 0], [0, -14], [0, 14]];
         const pos1 = placeBox(totalW, totalH, baseScale, t1Tries);
         if (pos1) {
-          const [bx, by] = pos1;
+          const [bx, by, ox1, oy1] = pos1;
           const headXNum = (totalW - headW) / 2;
           const rx = subH ? 9 : (headH / 2).toFixed(1);
           const subBar = subH
@@ -459,64 +545,67 @@
               `<rect x="0" y="0" width="${subW}" height="${subH}" rx="5" fill="${active ? 'rgba(29,29,31,0.92)' : 'rgba(255,253,248,0.94)'}" stroke="${border}" stroke-width="0.8"/>` +
               `${subSvg}</g>`
             : '';
-          return `<g class="nx-pill${active ? ' is-active' : ''}${subH ? ' has-sub' : ''}" data-plate="${esc(pl.id)}" data-tier="full" data-scale="${baseScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx.toFixed(1)} ${by.toFixed(1)}) scale(${baseScale.toFixed(3)})">` +
-            `<g transform="translate(${headXNum.toFixed(1)} 0)"><rect x="0" y="1.4" width="${headW}" height="${headH}" rx="${rx}" fill="rgba(47,38,27,0.13)" pointer-events="none"/><rect x="0" y="0" width="${headW}" height="${headH}" rx="${rx}" fill="${bg}" stroke="${border}" stroke-width="${active ? 1.5 : 0.9}"/>${headInner}</g>` +
+          return `<g class="nx-pill${active ? ' is-active' : ''}${topCls}${subH ? ' has-sub' : ''}" data-plate="${esc(pl.id)}" data-tier="full" data-scale="${baseScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx.toFixed(1)} ${by.toFixed(1)}) scale(${baseScale.toFixed(3)})">` +
+            buildLeader(totalW, totalH, baseScale, bx, by, ox1, oy1) +
+            `<g transform="translate(${headXNum.toFixed(1)} 0)"><rect x="0" y="1.6" width="${headW}" height="${headH}" rx="${rx}" fill="${shadowCol}" pointer-events="none"/><rect x="0" y="0" width="${headW}" height="${headH}" rx="${rx}" fill="${bg}" stroke="${border}" stroke-width="${strokeW}"/>${headInner}</g>` +
             subBar + buildAlert(headXNum, headW) + `</g>`;
         }
       }
 
-      // -------- Tier 2: 紧凑单行胶囊（概览默认，或 Tier 1 空间不足时自动隐藏副行与次要字段以保住片区） --------
-      const showName = !isCompact || active || k >= 1.85 || topRank > 0 || saved;
+      // -------- Tier 2: 紧凑单行胶囊（始终保留片区短名，严禁裁剪成无名裸分！Top 3 带绿金目标徽章） --------
       const shortName = k < 2.6 ? String(pl.name || '').split('·')[0] : pl.name;
-      const label = showName ? shortName : '';
-      const prefix = saved ? '★ ' : (topRank > 0 ? `#${topRank} ` : '');
-      const metric = mObj.text;
-      const fullTxt = label ? `${prefix}${label}${metric ? '  ' + metric : ''}` : metric;
+      const label = shortName;
+      const rkBadge2 = renderRankChip(5.5);
+      const prefix = saved ? '★ ' : '';
+      const rawMetric = mObj.text;
+      const metric = (isCompact && k < 2.0 && /^\d+分$/.test(rawMetric)) ? rawMetric.slice(0, -1) : rawMetric;
+      const nameX2 = rkBadge2.w ? 5.5 + rkBadge2.w : 7;
+      const fullTxt = `${prefix}${label}${metric ? '  ' + metric : ''}`;
       if (fullTxt) {
-        const showDot = !active && !topAlert && Boolean(mObj.dot);
-        const dotExtra = showDot ? 9 : 0;
-        const cHeadW = Math.ceil(textWidth(fullTxt, fs) + 14 + dotExtra);
+        const cHeadW = Math.ceil(nameX2 + textWidth(prefix + label, fs) + (metric ? textWidth(metric, fs) + 8 : 0) + 7);
         const cScale = (richHead || wantSubStrip) ? Math.max(0.96, baseScale * 0.92) : baseScale;
-        const t2Tries = (topRank > 0 || saved || topAlert)
-          ? [[0, 0], [-18, 0], [0, -14], [0, 14], [18, 0], [-20, -12]]
-          : [[0, 0], [0, -12], [0, 12], [-14, 0], [14, 0]];
+        const t2Tries = topRank > 0
+          ? TOP_TRIES
+          : (saved || topAlert)
+            ? [[0, 0], [-18, 0], [0, -14], [0, 14], [18, 0], [-20, -12]]
+            : [[0, 0], [0, -12], [0, 12], [-14, 0], [14, 0]];
         const pos2 = placeBox(cHeadW, headH, cScale, t2Tries);
         if (pos2) {
-          const [bx, by] = pos2;
+          const [bx, by, ox2, oy2] = pos2;
           const subCol = active
             ? M.activePillSub
-            : (mObj.tone === 'good' ? M.pillGood : mObj.tone === 'warm' ? M.pillWarm : M.pillSub);
-          let cInner = '';
+            : (isTop3 ? '#166b3c' : (mObj.tone === 'good' ? M.pillGood : mObj.tone === 'warm' ? M.pillWarm : M.pillSub));
+          let cInner = rkBadge2.svg;
           if (label && metric) {
-            cInner = `<text class="no-stroke" x="7" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="${active ? 700 : 600}">${esc(prefix + label)}</text>` +
-              `<text class="no-stroke" x="${(cHeadW - 7 - dotExtra).toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" text-anchor="end" fill="${subCol}" font-size="${fs}" font-weight="750">${esc(metric)}</text>`;
+            cInner += `<text class="no-stroke" x="${nameX2.toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" fill="${tc}" font-size="${fs}" font-weight="${(active || isTop3) ? 700 : 600}">${esc(prefix + label)}</text>` +
+              `<text class="no-stroke" x="${(cHeadW - 7).toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" text-anchor="end" fill="${subCol}" font-size="${fs}" font-weight="750">${esc(metric)}</text>`;
           } else {
-            cInner = `<text class="no-stroke" x="${((cHeadW - dotExtra) / 2).toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" text-anchor="middle" fill="${label ? tc : subCol}" font-size="${fs}" font-weight="750">${esc(fullTxt)}</text>`;
-          }
-          if (showDot) {
-            cInner += `<circle class="nx-sig-dot" cx="${(cHeadW - 7.5).toFixed(1)}" cy="${(headH / 2).toFixed(1)}" r="2.7" fill="${mObj.dot === 'warm' ? M.pillWarm : M.pillGood}"/>`;
+            cInner += `<text class="no-stroke" x="${rkBadge2.w ? nameX2.toFixed(1) : (cHeadW / 2).toFixed(1)}" y="${(headH / 2 + 3.6).toFixed(1)}" ${rkBadge2.w ? '' : 'text-anchor="middle" '}fill="${tc}" font-size="${fs}" font-weight="750">${esc(prefix + label)}</text>`;
           }
           const rx = (headH / 2).toFixed(1);
-          return `<g class="nx-pill${active ? ' is-active' : ''}" data-plate="${esc(pl.id)}" data-tier="compact" data-scale="${cScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx.toFixed(1)} ${by.toFixed(1)}) scale(${cScale.toFixed(3)})">` +
-            `<rect x="0" y="1.4" width="${cHeadW}" height="${headH}" rx="${rx}" fill="rgba(47,38,27,0.13)" pointer-events="none"/>` +
-            `<rect x="0" y="0" width="${cHeadW}" height="${headH}" rx="${rx}" fill="${bg}" stroke="${border}" stroke-width="${active ? 1.5 : 0.9}"/>${cInner}` +
+          return `<g class="nx-pill${active ? ' is-active' : ''}${topCls}" data-plate="${esc(pl.id)}" data-tier="compact" data-scale="${cScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx.toFixed(1)} ${by.toFixed(1)}) scale(${cScale.toFixed(3)})">` +
+            buildLeader(cHeadW, headH, cScale, bx, by, ox2, oy2) +
+            `<rect x="0" y="1.6" width="${cHeadW}" height="${headH}" rx="${rx}" fill="${shadowCol}" pointer-events="none"/>` +
+            `<rect x="0" y="0" width="${cHeadW}" height="${headH}" rx="${rx}" fill="${bg}" stroke="${border}" stroke-width="${strokeW}"/>${cInner}` +
             buildAlert(0, cHeadW) + `</g>`;
         }
       }
 
-      // -------- Tier 3: 极简微名标（高密度邻接区仍挤不下时，收窄为纯短名，尽量不丢片区） --------
-      const microTxt = `${saved ? '★' : ''}${String(pl.name || '').split('·')[0]}`;
+      // -------- Tier 3: 极简微名标（高密度邻接区仍挤不下时，收窄为纯短名，尽量不丢片区且绝不丢地名） --------
+      const microTxt = `${saved ? '★' : (topRank > 0 ? `#${topRank} ` : '')}${String(pl.name || '').split('·')[0]}`;
       if (!microTxt) return '';
       const mFs = 9.8, mH = 18;
       const mW = Math.ceil(textWidth(microTxt, mFs) + 12);
       const mScale = Math.max(0.9, baseScale * 0.84);
-      const pos3 = placeBox(mW, mH, mScale, [[0, 0], [0, -10], [0, 10], [-12, 0], [12, 0], [-10, -10], [10, 10]]);
+      const t3Tries = topRank > 0 ? TOP_TRIES : [[0, 0], [0, -10], [0, 10], [-12, 0], [12, 0], [-10, -10], [10, 10]];
+      const pos3 = placeBox(mW, mH, mScale, t3Tries);
       if (!pos3) return '';
-      const [bx3, by3] = pos3;
-      return `<g class="nx-pill is-micro" data-plate="${esc(pl.id)}" data-tier="micro" data-scale="${mScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx3.toFixed(1)} ${by3.toFixed(1)}) scale(${mScale.toFixed(3)})">` +
-        `<rect x="0" y="1.1" width="${mW}" height="${mH}" rx="${(mH / 2).toFixed(1)}" fill="rgba(47,38,27,0.11)" pointer-events="none"/>` +
-        `<rect x="0" y="0" width="${mW}" height="${mH}" rx="${(mH / 2).toFixed(1)}" fill="${bg}" stroke="${border}" stroke-width="0.85"/>` +
-        `<text class="no-stroke" x="${(mW / 2).toFixed(1)}" y="${(mH / 2 + 3.3).toFixed(1)}" text-anchor="middle" fill="${tc}" font-size="${mFs}" font-weight="650">${esc(microTxt)}</text></g>`;
+      const [bx3, by3, ox3, oy3] = pos3;
+      return `<g class="nx-pill is-micro${topCls}" data-plate="${esc(pl.id)}" data-tier="micro" data-scale="${mScale.toFixed(2)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx3.toFixed(1)} ${by3.toFixed(1)}) scale(${mScale.toFixed(3)})">` +
+        buildLeader(mW, mH, mScale, bx3, by3, ox3, oy3) +
+        `<rect x="0" y="1.1" width="${mW}" height="${mH}" rx="${(mH / 2).toFixed(1)}" fill="${shadowCol}" pointer-events="none"/>` +
+        `<rect x="0" y="0" width="${mW}" height="${mH}" rx="${(mH / 2).toFixed(1)}" fill="${bg}" stroke="${border}" stroke-width="${isTop3 ? 1.25 : 0.85}"/>` +
+        `<text class="no-stroke" x="${(mW / 2).toFixed(1)}" y="${(mH / 2 + 3.3).toFixed(1)}" text-anchor="middle" fill="${tc}" font-size="${mFs}" font-weight="${isTop3 ? 750 : 650}">${esc(microTxt)}</text></g>`;
     }
 
     const MACRO_META = {
@@ -528,42 +617,45 @@
       density:   { title: '人口密度', cuts: DIST_DENSITY_CUTS, labels: ['<0.5万', '0.5–1.0', '1.0–1.3', '≥1.3万'], val: d => d.density ?? null, fmt: v => fmtDensity(v) },
     };
 
-    function legendMarkup(state, M) {
+    function legendMarkup(state, evalResult, M) {
+      const title = text => `<span class="nx-leg-title">${esc(text)}</span>`;
       const stop = (color, text) => `<span class="nx-leg-item"><i class="nx-leg-sw" style="background:${color}"></i>${esc(text)}</span>`;
       if (state.macroOpen) {
         const m = MACRO_META[state.macroMetric] || MACRO_META.community;
         const pal = state.macroMetric === 'density' ? M.densityColors : M.unitColors;
-        return m.labels.map((l, i) => stop(pal[i], l)).join('');
+        return title(`${m.title}：`) + m.labels.map((l, i) => stop(pal[i], l)).join('');
       }
-      const fm = state.fillLayer || 'score';
+      const isRadial = Boolean(state.layers?.commute && state.layout === 'radial' && evalResult?.dest1);
+      const fm = isRadial ? 'commute' : effectiveFill(state, evalResult);
       if (fm === 'score') {
-        return stop(M.scoreColors[0], '<60') + stop(M.scoreColors[1], '60–71') + stop(M.scoreColors[2], '72–81') + stop(M.scoreColors[3], '≥82');
+        return title('推荐分：') + stop(M.scoreColors[0], '<60') + stop(M.scoreColors[1], '60–71') + stop(M.scoreColors[2], '72–81') + stop(M.scoreColors[3], '≥82');
       }
       if (fm === 'commute') {
-        return stop(M.commuteColors[0], '<25分') + stop(M.commuteColors[1], '25–39') + stop(M.commuteColors[2], '40–59') + stop(M.commuteColors[3], '≥60');
+        return title(state.peak ? '早高峰：' : '平时通勤：') + stop(M.commuteColors[0], '<25分') + stop(M.commuteColors[1], '25–39') + stop(M.commuteColors[2], '40–59') + stop(M.commuteColors[3], '≥60');
       }
       if (fm === 'rent') {
         if (state.sqm > 0) {
           const sq = state.sqm;
-          return stop(M.unitColors[0], `<${fmtShortMoney(55 * sq)}`) +
+          return title('估月租：') +
+            stop(M.unitColors[0], `<${fmtShortMoney(55 * sq)}`) +
             stop(M.unitColors[1], `${fmtShortMoney(55 * sq)}–${fmtShortMoney(75 * sq)}`) +
             stop(M.unitColors[2], `${fmtShortMoney(75 * sq)}–${fmtShortMoney(100 * sq)}`) +
             stop(M.unitColors[3], `≥${fmtShortMoney(100 * sq)}`);
         }
-        return stop(M.unitColors[0], '<55/㎡') + stop(M.unitColors[1], '55–74') + stop(M.unitColors[2], '75–99') + stop(M.unitColors[3], '≥100');
+        return title('单价：') + stop(M.unitColors[0], '<55/㎡') + stop(M.unitColors[1], '55–74') + stop(M.unitColors[2], '75–99') + stop(M.unitColors[3], '≥100');
       }
       if (fm === 'trend') {
         const tags = state.trendKind === 'mom' ? ['<-3%', '-3~0', '平', '+0.5~3', '≥+3%'] : ['<-8%', '-8~-1', '平', '+1~8', '≥+8%'];
-        return tags.map((t, i) => stop(M.trendColors[i], t)).join('');
+        return title(state.trendKind === 'mom' ? '月涨跌：' : '年涨跌：') + tags.map((t, i) => stop(M.trendColors[i], t)).join('');
       }
       if (fm === 'premium') {
-        return stop(M.radarColors.opportunity, '可捡漏') + stop(M.radarColors.premium, '高溢价') + stop(M.radarColors.mixed, '分化');
+        return title('性价比：') + stop(M.radarColors.opportunity, '可捡漏') + stop(M.radarColors.premium, '偏贵溢价') + stop(M.radarColors.mixed, '分化');
       }
       if (fm === 'density') {
-        return stop(M.densityColors[0], '<0.8万') + stop(M.densityColors[1], '0.8–1.5') + stop(M.densityColors[2], '1.5–2.2') + stop(M.densityColors[3], '≥2.2万/km²');
+        return title('人口密度：') + stop(M.densityColors[0], '<0.8万') + stop(M.densityColors[1], '0.8–1.5') + stop(M.densityColors[2], '1.5–2.2') + stop(M.densityColors[3], '≥2.2万/km²');
       }
       if (fm === 'affordable') {
-        return stop(M.affColors.active, '申请中') + stop(M.affColors.recent, '往期') + stop(M.affColors.upcoming, '在建');
+        return title('保租房：') + stop(M.affColors.active, '申请中') + stop(M.affColors.recent, '往期') + stop(M.affColors.upcoming, '在建');
       }
       return '';
     }
@@ -575,7 +667,7 @@
       const pal = state.macroMetric === 'density' ? M.densityColors : M.unitColors;
       svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
       const parts = [
-        `<rect width="100%" height="100%" fill="${M.bg}"/>`,
+        `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
         `<defs><pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(${1 / k})"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern></defs>`,
         `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${k})">`,
       ];
@@ -610,7 +702,7 @@
       const cy = h / 2 - (isCompact ? 10 : 12);
       const maxR = Math.min((w - usableLeft) - (isCompact ? 36 : 80), h - (isCompact ? 190 : 140)) * 0.43;
       svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-      const parts = [`<rect width="100%" height="100%" fill="${M.bg}"/>`];
+      const parts = [`<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`];
       const limit = state.limit;
 
       const occupied = [[cx - 34, cy - 22, cx + 34, cy + 36]];
@@ -662,7 +754,7 @@
           `${active || saved ? `<circle r="${active ? 10 : 8}" fill="none" stroke="${active ? M.selectedStroke : M.destColor}" stroke-width="1.8"/>` : ''}` +
           `<circle r="${active ? 6 : 4.4}" fill="${dotFill}" stroke="${M.pillBg}" stroke-width="1.4"/></g>`);
         if (active || saved || row.eligible) {
-          const metric = state.sqm > 0 && row.estMonthly ? fmtShortMoney(row.estMonthly) : `${row.route.minutes}分`;
+          const metric = state.sqm > 0 && row.estMonthly ? `约${fmtShortMoney(row.estMonthly)}` : `${row.route.minutes}分`;
           const shortN = String(row.plate.name || '').split('·')[0];
           const text = `${shortN} ${metric}`;
           const bw = textWidth(text, 10.5) + 12;
@@ -684,7 +776,7 @@
       svg.innerHTML = parts.join('');
     }
 
-    function renderGeo(state, evalResult, M, leftInset = 0) {
+    function renderGeo(state, evalResult, M, leftInset = 0, selectedStation = '', topInset = 0, bottomInset = 0) {
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
       svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
       const fmt = n => Number(n).toFixed(2);
@@ -695,15 +787,27 @@
       const focusedRow = focusedPlateId ? evalResult.plateRowById.get(focusedPlateId) : null;
       const aura = state.selectedLandmarkId ? engine.landmarkAura(state.selectedLandmarkId) : null;
       const L = state.layers || {};
-      const mf = state.mapFilter || { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true };
+      const mf = state.mapFilter || { hub: true, mall: true, transit: true, terrain: true, neutralEvents: true, majorAlerts: true, micro: true };
+      const effFill = effectiveFill(state, evalResult);
       const metroAlpha = L.commute ? 1 : (k >= 2.2 ? 0.8 : 0.45);
-      const showPremiumOverlays = state.housingTrack !== 'affordable' && (L.premium || state.fillLayer === 'premium');
+      const showPremiumOverlays = state.housingTrack !== 'affordable' && (L.premium || effFill === 'premium');
+
+      // 噪声带严格尊重图层开关：仅当用户主动打开「高架噪声带」或点击单条噪声芯片查看详情时渲染，选中片区绝不偷偷开关
+      let activeNoiseList = [];
+      if (L.noiseCorridors) {
+        activeNoiseList = atlas.noiseCorridors || [];
+      } else if (state.selectedNoiseId) {
+        const hit = engine.noiseById?.get(state.selectedNoiseId);
+        if (hit) activeNoiseList = [hit];
+      }
+      const activeNoiseKey = activeNoiseList.map(c => c.id).join(',');
 
       // 静动分层：平移缩放停稳若底图数据/选中态未变，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
       const geoKey = [
-        M.bg, state.fillLayer, state.housingTrack, state.affFilter, state.trendKind,
+        M.bg, effFill, state.housingTrack, state.affFilter, state.trendKind,
         state.sqm, state.budget, state.profile, focusedPlateId, state.selectedLandmarkId,
         mf.terrain !== false, L.commute, showPremiumOverlays, metroAlpha, (state.usedHubs || []).join(','),
+        activeNoiseKey, state.selectedNoiseId || '',
       ].join('|');
       const existingGeo = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
       const existingOv = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
@@ -714,7 +818,7 @@
         const clipPathById = new Map((atlas.streetClips || []).map(c => [c.id, c.p]));
         const clipsMarkup = (atlas.streetClips || []).map(c => `<clipPath id="${esc(c.id)}"><path d="${c.p}"/></clipPath>`).join('');
         const parts = [
-          `<rect width="100%" height="100%" fill="${M.bg}"/>`,
+          `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
           `<defs>` +
             `<marker id="nx-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#a66b08"/></marker>` +
             `<pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(0.5)"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern>` +
@@ -741,7 +845,7 @@
           const inAuraWalk = aura?.walk15.has(pl.id);
           const inAura30 = aura?.rail30.has(pl.id);
           const dimmed = Boolean(focusedPlateId) || (aura && !inAura30 && !inAuraWalk);
-          const fill = plateFill(row, state, M) || 'url(#nx-hatch)';
+          const fill = plateFill(row, state, M, evalResult) || 'url(#nx-hatch)';
           const strokeCol = inAuraWalk ? M.destColor : inAura30 ? M.selectedStroke : M.plateStroke;
           const strokeW = inAuraWalk ? 2.2 : inAura30 ? 1.5 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92);
           return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${dimmed ? '0.46' : '0.96'}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}" vector-effect="non-scaling-stroke"/>`;
@@ -773,7 +877,7 @@
         // 纯矢量双层选中轮廓（彻底淘汰全屏 CPU 滤镜 feMorphology，选中片区拖动依然 60fps！）
         if (focusedRow) {
           const fpl = focusedRow.plate;
-          const fFill = plateFill(focusedRow, state, M) || M.districtFill;
+          const fFill = plateFill(focusedRow, state, M, evalResult) || M.districtFill;
           const inner =
             `<path d="${fpl.p}" fill="none" fill-rule="evenodd" stroke="${M.selectedGlow}" stroke-opacity="0.48" stroke-width="6.4" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>` +
             `<path class="plate-shape plate-selected" data-plate="${esc(fpl.id)}" role="button" tabindex="0" aria-label="${esc(fpl.name)}" d="${fpl.p}" fill="${fFill}" fill-rule="evenodd" stroke="${M.selectedStroke}" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
@@ -795,6 +899,23 @@
           }
         }
 
+        // 深圳高架快速路与地铁高架噪声带（仅当手动开图层或选中片区周边时显示，退出片区立即自动清空）
+        if (activeNoiseList.length) {
+          parts.push('<g class="noise-corridors" fill="none" stroke-linecap="round" stroke-linejoin="round">');
+          for (const nc of activeNoiseList) {
+            const isRail = nc.kind === 'elevated_rail';
+            const isSel = state.selectedNoiseId === nc.id;
+            const col = isRail ? '#6b3ce0' : '#d64527';
+            const haloW = isSel ? 10 : 6.8;
+            const coreW = isSel ? 2.8 : 2.0;
+            const dash = isRail ? '4 3' : '7 4';
+            parts.push(`<g class="noise-corridor${isSel ? ' is-sel' : ''}" data-noise="${esc(nc.id)}" role="button" tabindex="0" aria-label="${esc(nc.name)}">` +
+              `<path d="${nc.p}" stroke="${col}" stroke-opacity="${isSel ? '0.38' : '0.20'}" stroke-width="${haloW}" vector-effect="non-scaling-stroke"/>` +
+              `<path d="${nc.p}" stroke="${col}" stroke-opacity="${isSel ? '0.98' : '0.84'}" stroke-width="${coreW}" stroke-dasharray="${dash}" vector-effect="non-scaling-stroke"/></g>`);
+          }
+          parts.push('</g>');
+        }
+
         parts.push('</g><g class="v3-overlay">');
         geoPrefixParts = parts;
       }
@@ -811,59 +932,6 @@
           if (k >= 1.75) {
             parts.push(`<text class="no-stroke" x="${fmt(mx)}" y="${fmt(my + 4)}" text-anchor="middle" fill="#6b4504" font-size="10" font-weight="700">${esc(mig.label)}</text>`);
           }
-        }
-      }
-
-      // 选中片区近距影响连线（≤1.8km 商圈/配套绿线，≤2.2km 公开负面避坑红线）
-      const influenceLayer = [];
-      if (focusedRow) {
-        const [ox, oy] = pt(focusedRow.plate.xy);
-        if (mf.neutralEvents !== false || L.facilities) {
-          const greenTargets = [];
-          const seenNames = new Set();
-          for (const m of focusedRow.plate.malls || []) {
-            if (m.meters > 1800) continue;
-            seenNames.add(m.name);
-            greenTargets.push({ kind: 'landmark', id: m.id, name: m.name, dist: fmtDist(m.meters), coord: m.coord });
-          }
-          for (const f of focusedRow.nearbyFacs || []) {
-            if (f.meters > 1800 || seenNames.has(f.name)) continue;
-            seenNames.add(f.name);
-            greenTargets.push({ kind: 'fac', id: f.id, name: f.name, dist: fmtDist(f.meters), coord: f.location.gcj02 });
-          }
-          for (const gt of greenTargets.slice(0, 2)) {
-            const [tx2, ty2] = pt(project(gt.coord));
-            const mx = (ox + tx2) / 2, my = (oy + ty2) / 2 - 8;
-            const attr = gt.kind === 'landmark' ? `data-landmark="${esc(gt.id)}"` : `data-fac="${esc(gt.id)}"`;
-            const shortGt = gt.name.length > 8 ? gt.name.replace(/^深圳市[^区]+区/, '') : gt.name;
-            const tagTxt = `${shortGt} ${gt.dist}`;
-            const bw = Math.ceil(textWidth(tagTxt, 9.8) + 12);
-            influenceLayer.push(`<path class="influence-line-good" d="M${fmt(ox)},${fmt(oy)} Q${fmt(mx)},${fmt(my)} ${fmt(tx2)},${fmt(ty2)}" fill="none" stroke="${M.walkColor}" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.82" pointer-events="none"/>`);
-            influenceLayer.push(`<g ${attr} role="button" tabindex="0" transform="translate(${fmt(tx2)} ${fmt(ty2)})">` +
-              `<circle r="4.2" fill="${M.walkColor}" stroke="#ffffff" stroke-width="1.4"/>` +
-              `<rect x="8" y="-7.6" width="${bw}" height="18" rx="9" fill="rgba(47,38,27,0.12)" pointer-events="none"/>` +
-              `<rect x="8" y="-9" width="${bw}" height="18" rx="9" fill="#fffdf8" stroke="${M.walkColor}" stroke-width="1"/>` +
-              `<text class="no-stroke" x="14" y="3.2" fill="#175c34" font-size="9.8" font-weight="650">${esc(tagTxt)}</text></g>`);
-          }
-        }
-        const localRisks = (focusedRow.risks || []).filter(rk =>
-          distM(focusedRow.plate.coord, rk.coord) <= 2200 &&
-          (!state.riskFilter || eventTypeFor(rk) === state.riskFilter)
-        ).slice(0, 2);
-        for (const rk of localRisks) {
-          const [rx, ry] = pt(project(rk.coord));
-          const rt = eventTypeFor(rk);
-          const info = EVENT_TYPES[rt];
-          const mx = (ox + rx) / 2, my = (oy + ry) / 2 + 8;
-          const tagTxt = `${info.label} · ${rk.name.split(' · ')[0]}`;
-          const bw = Math.ceil(textWidth(tagTxt, 9.8) + 12);
-          influenceLayer.push(`<path class="influence-line-risk" d="M${fmt(ox)},${fmt(oy)} Q${fmt(mx)},${fmt(my)} ${fmt(rx)},${fmt(ry)}" fill="none" stroke="${M.pillWarm}" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.82" pointer-events="none"/>`);
-          influenceLayer.push(`<g class="event-marker" data-risk="${esc(rk.id)}" role="button" tabindex="0" transform="translate(${fmt(rx)} ${fmt(ry)})">` +
-            `<circle cy="1.3" r="10" fill="rgba(47,38,27,0.12)" pointer-events="none"/>` +
-            `<circle r="10" fill="${info.bg}" stroke="${info.color}" stroke-width="1.4"/>${eventGlyph(rt)}` +
-            `<rect x="13" y="-7.6" width="${bw}" height="18" rx="9" fill="rgba(47,38,27,0.12)" pointer-events="none"/>` +
-            `<rect x="13" y="-9" width="${bw}" height="18" rx="9" fill="#fff8f6" stroke="${M.pillWarm}" stroke-width="1"/>` +
-            `<text class="no-stroke" x="19" y="3.2" fill="#9e2d1b" font-size="9.8" font-weight="650">${esc(tagTxt)}</text></g>`);
         }
       }
 
@@ -910,13 +978,22 @@
       const isCompact = w < 900;
       const uiScale = labelScaleFor(k, isCompact);
       const pinScale = Math.min(1.26, 1 + (uiScale - 1) * 0.72);
+      const hasMobileDrawer = Boolean(focusedPlateId || state.selectedLandmarkId || state.selectedRiskId || state.selectedFacilityId || state.selectedNoiseId || state.selectedDistrict || selectedStation);
+      const mapMidX = leftInset + (w - leftInset) / 2;
+      const safeTop = isCompact ? Math.max(8, topInset > 0 ? topInset : 184) : 0;
+      const safeBottom = isCompact ? Math.max(8, bottomInset > 0 ? bottomInset : (hasMobileDrawer ? Math.round(h * 0.48) + 12 : 76)) : 0;
+      const safeBottomY = Math.max(safeTop + 60, h - safeBottom);
+      const safeBox = { w, h, safeTop, safeBottomY };
       const occupied = isCompact
-        ? [[0, 0, w, 138], [0, h - 88, w, h]]
+        ? [
+            [0, 0, w, safeTop],
+            [0, safeBottomY, w, h],
+          ]
         : [
             ...(leftInset > 0 ? [[0, 0, leftInset + 12, h]] : [[0, 0, 58, 58]]),
-            [w - 200, 0, w, 62],
+            [w - 110, 0, w, 60],
             [w - 64, h - 140, w, h],
-            [leftInset + (w - leftInset) / 2 - 240, h - 72, leftInset + (w - leftInset) / 2 + 240, h],
+            [mapMidX - 240, h - 72, mapMidX + 240, h],
           ];
       const reserve = (x, y, bw, bh) => {
         if (x < 6 || y < 6 || x + bw > w - 6 || y + bh > h - 6) return false;
@@ -926,7 +1003,7 @@
       };
       const forceReserve = (x, y, bw, bh) => { occupied.push([x, y, x + bw, y + bh]); };
 
-      // 目的地金标（保留塞尔达勇者金信标）
+      // 1. 目的地金标（最高优先级；移动端严格避开顶浮窗与底部抽屉遮挡，杜绝腰斩）
       const destLayer = [];
       const destScreenPts = [];
       let dest1ScreenPt = null;
@@ -937,6 +1014,7 @@
         if (!destObj) continue;
         const [wx, wy] = pt(project(destObj.coord));
         if (wx < -12 || wx > w + 12 || wy < -12 || wy > h + 12) continue;
+        if (isCompact && (wy < safeTop - 4 || wy > safeBottomY + 4)) continue;
         destScreenPts.push([wx, wy]);
         if (isPrimary) dest1ScreenPt = [wx, wy];
         forceReserve(wx - 16 * pinScale, wy - 16 * pinScale, 32 * pinScale, 32 * pinScale);
@@ -944,7 +1022,21 @@
         const txt = (isPrimary ? '★ ' : '◆ ') + disp;
         const bw = Math.ceil(textWidth(txt, 11.5) + 18), bh = 24;
         const offsets = [[-bw / 2, -bh - 12], [-bw / 2, 14], [14, -bh / 2], [-bw - 14, -bh / 2]];
-        const [dx, dy] = offsets.find(([ox, oy]) => reserve(wx + ox * pinScale, wy + oy * pinScale, bw * pinScale, bh * pinScale)) || offsets[0];
+        let [dx, dy] = offsets.find(([ox, oy]) => reserve(wx + ox * pinScale, wy + oy * pinScale, bw * pinScale, bh * pinScale)) || offsets[0];
+        if (isCompact) {
+          const boxTop = wy + dy * pinScale;
+          const boxBot = boxTop + bh * pinScale;
+          if (boxBot > safeBottomY - 3) {
+            dy = (safeBottomY - 3 - bh * pinScale - wy) / pinScale;
+          }
+          if (wy + dy * pinScale < safeTop + 3) {
+            dy = (safeTop + 3 - wy) / pinScale;
+          }
+          const boxLeft = wx + dx * pinScale;
+          const boxRight = boxLeft + bw * pinScale;
+          if (boxLeft < 6) dx = (6 - wx) / pinScale;
+          else if (boxRight > w - 6) dx = (w - 6 - bw * pinScale - wx) / pinScale;
+        }
         forceReserve(wx + dx * pinScale, wy + dy * pinScale, bw * pinScale, bh * pinScale);
         destLayer.push(`<g class="dest-beacon" transform="translate(${fmt(wx)} ${fmt(wy)}) scale(${pinScale.toFixed(3)})" pointer-events="none">` +
           `<circle r="15" fill="${col}" fill-opacity="0.24"/>` +
@@ -954,7 +1046,7 @@
           `<text class="no-stroke" x="${fmt(dx + bw / 2)}" y="${fmt(dy + 15.8)}" text-anchor="middle" fill="${ink}" font-size="11.5" font-weight="800">${esc(txt)}</text></g>`);
       }
 
-      // 保租房项目标（支持保租房专场或在市场房下叠看，自带多向避让）
+      // 2. 保租房项目标（手机端自动精简为 ≤14 字，多区项目诚实标注多区分散）
       const affLayer = [];
       if (state.housingTrack === 'affordable' || L.affordable) {
         const affItems = (evalResult.affordableRows || []).filter(r => !state.affFilter || r.project.phase === state.affFilter);
@@ -963,8 +1055,23 @@
           const [ax, ay] = pt(pr.xy);
           if (ax < 10 || ax > w - 10 || ay < 10 || ay > h - 10) continue;
           const active = state.selectedAffId === pr.id;
-          const pVal = r.estMonthly ? fmtShortMoney(r.estMonthly) : (pr.unitPrice ? pr.unitPrice + '/㎡' : pr.phaseLabel);
-          const txt = `${pr.shortName} · ${pVal}${L.commute && r.route ? ' · ' + r.route.minutes + '分' : ''}`;
+          let txt;
+          if (isCompact) {
+            if (pr.multiDistrict) {
+              txt = '市级894套·多区';
+            } else {
+              const sName = pr.shortName.replace(/保租$|公租$|\(封顶\)|\(未来\)|\(分批\)/g, '');
+              const sVal = r.estMonthly ? fmtShortMoney(r.estMonthly) : (pr.unitPrice ? `${Math.round(pr.unitPrice)}/㎡` : (pr.phase === 'upcoming' ? '在建' : pr.phase === 'active' ? '受理' : '往期'));
+              txt = `${sName}·${sVal}${L.commute && r.route ? '·' + r.route.minutes + '分' : ''}`;
+            }
+          } else {
+            if (pr.multiDistrict) {
+              txt = `${pr.shortName} · 多区分散`;
+            } else {
+              const pVal = r.estMonthly ? fmtShortMoney(r.estMonthly) : (pr.unitPrice ? pr.unitPrice + '/㎡' : pr.phaseLabel);
+              txt = `${pr.shortName} · ${pVal}${L.commute && r.route ? ' · ' + r.route.minutes + '分' : ''}`;
+            }
+          }
           const bw = Math.ceil(textWidth(txt, 10) + 16), bh = 21;
           const sbw = bw * pinScale, sbh = bh * pinScale;
           const offsets = [
@@ -986,17 +1093,17 @@
         }
       }
 
-      // 片区标牌层
+      // 3. 片区标牌层（严格优先于周边配套/风险标与道路标签）
       const affOnly = state.housingTrack === 'affordable';
       const topRankMap = evalResult.topRankById || new Map();
       const bannerLayer = [];
       const visPlates = affOnly
-        ? evalResult.plateRows.filter(r => inView(r.plate.bounds) && plateAffList(r, state).length === 0)
+        ? []
         : evalResult.plateRows.filter(r => inView(r.plate.bounds));
 
       visPlates.sort((a, b) =>
         Number(b.plate.id === focusedPlateId) - Number(a.plate.id === focusedPlateId) ||
-        Number(topRankMap.has(b.plate.id)) - Number(topRankMap.has(a.plate.id)) ||
+        (topRankMap.get(a.plate.id) || 99) - (topRankMap.get(b.plate.id) || 99) ||
         Number(b.alerts?.some(x => x.priority >= 2)) - Number(a.alerts?.some(x => x.priority >= 2)) ||
         Number(b.mastery?.saved) - Number(a.mastery?.saved) ||
         (b.fit?.total ?? 0) - (a.fit?.total ?? 0) ||
@@ -1009,8 +1116,154 @@
         if (row.plate.id === focusedPlateId && dest1ScreenPt && Math.hypot(px - dest1ScreenPt[0], py - dest1ScreenPt[1]) < 32 * pinScale) {
           py = Math.min(h - 70, dest1ScreenPt[1] + 34 * pinScale);
         }
-        const pill = buildPlatePill(row, px, py, state, M, k, reserve, forceReserve, topRankMap.get(row.plate.id) || 0, focusedPlateId, isCompact);
+        const pill = buildPlatePill(row, px, py, state, evalResult, M, k, reserve, forceReserve, topRankMap.get(row.plate.id) || 0, focusedPlateId, isCompact, safeBox);
         if (pill) bannerLayer.push(pill);
+      }
+
+      // 4. 噪声带标签（走统一 reserve()，沿线择优避开选中片区主标牌）
+      const noiseLabelLayer = [];
+      if (activeNoiseList.length) {
+        const nFs = +(9.4 * pinScale).toFixed(1);
+        for (const nc of activeNoiseList) {
+          if (!inView(nc.bounds)) continue;
+          const isRail = nc.kind === 'elevated_rail';
+          const isSel = state.selectedNoiseId === nc.id;
+          const bw = Math.ceil(textWidth(nc.short, nFs) + 14), bh = Math.ceil(nFs * 1.65);
+          const candidates = (nc.coords || [])
+            .map(ll => pt(project(ll)))
+            .filter(p => p[0] >= 36 && p[0] <= w - 36 && p[1] >= 36 && p[1] <= h - 60)
+            .sort((a, b) => Math.hypot(a[0] - mapMidX, a[1] - h / 2) - Math.hypot(b[0] - mapMidX, b[1] - h / 2));
+          let placed = null;
+          for (const [nx, ny] of candidates) {
+            if (isSel) { forceReserve(nx - bw / 2, ny - bh / 2, bw, bh); placed = [nx, ny]; break; }
+            if (reserve(nx - bw / 2, ny - bh / 2, bw, bh)) { placed = [nx, ny]; break; }
+          }
+          if (!placed) continue;
+          const [nx, ny] = placed;
+          const col = isRail ? '#6b3ce0' : '#c83e22';
+          const bg = isSel ? col : (isRail ? '#f5f1ff' : '#fff3f0');
+          const fg = isSel ? '#ffffff' : col;
+          noiseLabelLayer.push(`<g class="noise-tag" data-noise="${esc(nc.id)}" role="button" tabindex="0" transform="translate(${fmt(nx)} ${fmt(ny)})">` +
+            `<rect x="${fmt(-bw / 2)}" y="${fmt(-bh / 2)}" width="${bw}" height="${bh}" rx="${(bh / 2).toFixed(1)}" fill="${bg}" stroke="${col}" stroke-width="${isSel ? 1.4 : 1}"/>` +
+            `<text class="no-stroke" x="0" y="${(nFs * 0.34).toFixed(1)}" text-anchor="middle" fill="${fg}" font-size="${nFs}" font-weight="700">${esc(nc.short)}</text></g>`);
+        }
+      }
+
+      // 5. 选中片区周边影响连线（严格走 reserve() 多向避让，空间不足退化为纯圆点/图标，绝不压盖选中主标牌或路名！）
+      const influenceLinesLayer = [];
+      const influenceLayer = [];
+      if (focusedRow && !affOnly) {
+        const [ox, oy] = pt(focusedRow.plate.xy);
+        const placeInfLabel = (ax, ay, bw, bh, anchorR) => {
+          const gap = anchorR + 6;
+          const tries = [
+            [ax + gap, ay - bh / 2],
+            [ax - gap - bw, ay - bh / 2],
+            [ax - bw / 2, ay - gap - bh],
+            [ax - bw / 2, ay + gap],
+            [ax + gap, ay - gap - bh],
+            [ax - gap - bw, ay - gap - bh],
+            [ax + gap, ay + gap],
+            [ax - gap - bw, ay + gap],
+            [ax + gap + 18, ay - bh / 2 - 18],
+            [ax - gap - bw - 18, ay - bh / 2 + 18],
+          ];
+          return tries.find(([lx, ly]) => reserve(lx, ly, bw, bh)) || null;
+        };
+
+        if (mf.neutralEvents !== false || L.facilities) {
+          const greenTargets = [];
+          const seenNames = new Set();
+          for (const m of focusedRow.plate.malls || []) {
+            if (m.meters > 1800) continue;
+            seenNames.add(m.name);
+            greenTargets.push({ kind: 'landmark', id: m.id, name: m.name, dist: fmtDist(m.meters), coord: m.coord });
+          }
+          for (const f of focusedRow.nearbyFacs || []) {
+            if (f.meters > 1800 || seenNames.has(f.name)) continue;
+            seenNames.add(f.name);
+            greenTargets.push({ kind: 'fac', id: f.id, name: f.name, dist: fmtDist(f.meters), coord: f.location.gcj02 });
+          }
+          for (const gt of greenTargets.slice(0, 2)) {
+            const [tx2, ty2] = pt(project(gt.coord));
+            if (tx2 < 10 || tx2 > w - 10 || ty2 < 10 || ty2 > h - 10) continue;
+            const mx = (ox + tx2) / 2, my = (oy + ty2) / 2 - 8;
+            const attr = gt.kind === 'landmark' ? `data-landmark="${esc(gt.id)}"` : `data-fac="${esc(gt.id)}"`;
+            const shortGt = gt.name.length > 8 ? gt.name.replace(/^深圳市[^区]+区/, '') : gt.name;
+            const tagTxt = `${shortGt} ${gt.dist}`;
+            const bw = Math.ceil(textWidth(tagTxt, 9.8) + 12), bh = 18;
+            influenceLinesLayer.push(`<path class="influence-line-good" d="M${fmt(ox)},${fmt(oy)} Q${fmt(mx)},${fmt(my)} ${fmt(tx2)},${fmt(ty2)}" fill="none" stroke="${M.walkColor}" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.82" pointer-events="none"/>`);
+            const hit = placeInfLabel(tx2, ty2, bw, bh, 5);
+            const gDotFree = !occupied.some(b => tx2 - 4.5 < b[2] && tx2 + 4.5 > b[0] && ty2 - 4.5 < b[3] && ty2 + 4.5 > b[1]);
+            if (hit) {
+              const [lx, ly] = hit;
+              const cxLbl = lx + bw / 2, cyLbl = ly + bh / 2;
+              if (Math.hypot(cxLbl - tx2, cyLbl - ty2) > bw / 2 + 12) {
+                influenceLinesLayer.push(`<line x1="${fmt(tx2)}" y1="${fmt(ty2)}" x2="${fmt(cxLbl)}" y2="${fmt(cyLbl)}" stroke="${M.walkColor}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7" pointer-events="none"/>`);
+              }
+              if (!gDotFree) {
+                influenceLinesLayer.push(`<circle cx="${fmt(tx2)}" cy="${fmt(ty2)}" r="4.2" fill="${M.walkColor}" stroke="#ffffff" stroke-width="1.4" pointer-events="none"/>`);
+              }
+              influenceLayer.push(`<g ${attr} role="button" tabindex="0" aria-label="${esc(tagTxt)}">` +
+                (gDotFree ? `<circle cx="${fmt(tx2)}" cy="${fmt(ty2)}" r="4.2" fill="${M.walkColor}" stroke="#ffffff" stroke-width="1.4"/>` : '') +
+                `<rect x="${fmt(lx)}" y="${fmt(ly + 1.4)}" width="${bw}" height="${bh}" rx="9" fill="rgba(47,38,27,0.12)" pointer-events="none"/>` +
+                `<rect x="${fmt(lx)}" y="${fmt(ly)}" width="${bw}" height="${bh}" rx="9" fill="#fffdf8" stroke="${M.walkColor}" stroke-width="1"/>` +
+                `<text class="no-stroke" x="${fmt(lx + 6)}" y="${fmt(ly + 12.2)}" fill="#175c34" font-size="9.8" font-weight="650">${esc(tagTxt)}</text></g>`);
+            } else if (gDotFree) {
+              // 空间不足时退化为干净可点击圆点，零遮挡！
+              influenceLayer.push(`<g ${attr} role="button" tabindex="0" aria-label="${esc(tagTxt)}" transform="translate(${fmt(tx2)} ${fmt(ty2)})">` +
+                `<circle r="5" fill="${M.walkColor}" stroke="#ffffff" stroke-width="1.6"/></g>`);
+            } else {
+              influenceLinesLayer.push(`<g ${attr} role="button" tabindex="0" aria-label="${esc(tagTxt)}" transform="translate(${fmt(tx2)} ${fmt(ty2)})">` +
+                `<circle r="4.5" fill="${M.walkColor}" stroke="#ffffff" stroke-width="1.4"/></g>`);
+            }
+          }
+        }
+
+        const localRisks = (focusedRow.risks || []).filter(rk =>
+          distM(focusedRow.plate.coord, rk.coord) <= 2200 &&
+          (!state.riskFilter || eventTypeFor(rk) === state.riskFilter)
+        ).slice(0, 2);
+        for (const rk of localRisks) {
+          const [rx, ry] = pt(project(rk.coord));
+          if (rx < 10 || rx > w - 10 || ry < 10 || ry > h - 10) continue;
+          const rt = eventTypeFor(rk);
+          const info = EVENT_TYPES[rt];
+          const mx = (ox + rx) / 2, my = (oy + ry) / 2 + 8;
+          const tagTxt = `${info.label} · ${rk.name.split(' · ')[0]}`;
+          const bw = Math.ceil(textWidth(tagTxt, 9.8) + 12), bh = 18;
+          influenceLinesLayer.push(`<path class="influence-line-risk" d="M${fmt(ox)},${fmt(oy)} Q${fmt(mx)},${fmt(my)} ${fmt(rx)},${fmt(ry)}" fill="none" stroke="${M.pillWarm}" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.82" pointer-events="none"/>`);
+          const hit = placeInfLabel(rx, ry, bw, bh, 11);
+          const dotFree = !occupied.some(b => rx - 10 < b[2] && rx + 10 > b[0] && ry - 10 < b[3] && ry + 10 > b[1]);
+          const smallDotFree = !occupied.some(b => rx - 4.5 < b[2] && rx + 4.5 > b[0] && ry - 4.5 < b[3] && ry + 4.5 > b[1]);
+          if (hit) {
+            const [lx, ly] = hit;
+            const cxLbl = lx + bw / 2, cyLbl = ly + bh / 2;
+            influenceLinesLayer.push(`<line x1="${fmt(rx)}" y1="${fmt(ry)}" x2="${fmt(cxLbl)}" y2="${fmt(cyLbl)}" stroke="${M.pillWarm}" stroke-width="1" stroke-dasharray="2 2" opacity="0.72" pointer-events="none"/>`);
+            let marker = '';
+            if (dotFree) {
+              forceReserve(rx - 10, ry - 10, 20, 20);
+              marker = `<g transform="translate(${fmt(rx)} ${fmt(ry)})"><circle cy="1.3" r="9.5" fill="rgba(47,38,27,0.12)" pointer-events="none"/><circle r="9.5" fill="${info.bg}" stroke="${info.color}" stroke-width="1.4"/>${eventGlyph(rt)}</g>`;
+            } else if (smallDotFree) {
+              marker = `<circle cx="${fmt(rx)}" cy="${fmt(ry)}" r="4.2" fill="${info.color}" stroke="#ffffff" stroke-width="1.4"/>`;
+            } else {
+              // 锚点落在已有配套/片区标牌上时退入底层，绝不压盖任何文字（如红山6979 127m）！
+              influenceLinesLayer.push(`<circle cx="${fmt(rx)}" cy="${fmt(ry)}" r="4.2" fill="${info.color}" stroke="#ffffff" stroke-width="1.4" pointer-events="none"/>`);
+            }
+            influenceLayer.push(`<g class="event-marker" data-risk="${esc(rk.id)}" role="button" tabindex="0" aria-label="${esc(tagTxt)}">` +
+              marker +
+              `<rect x="${fmt(lx)}" y="${fmt(ly + 1.4)}" width="${bw}" height="${bh}" rx="9" fill="rgba(47,38,27,0.12)" pointer-events="none"/>` +
+              `<rect x="${fmt(lx)}" y="${fmt(ly)}" width="${bw}" height="${bh}" rx="9" fill="#fff8f6" stroke="${M.pillWarm}" stroke-width="1"/>` +
+              `<text class="no-stroke" x="${fmt(lx + 6)}" y="${fmt(ly + 12.2)}" fill="#9e2d1b" font-size="9.8" font-weight="650">${esc(tagTxt)}</text></g>`);
+          } else if (dotFree) {
+            influenceLayer.push(`<g class="event-marker" data-risk="${esc(rk.id)}" role="button" tabindex="0" aria-label="${esc(tagTxt)}" transform="translate(${fmt(rx)} ${fmt(ry)})">` +
+              `<circle r="8.5" fill="${info.bg}" stroke="${info.color}" stroke-width="1.4"/>${eventGlyph(rt)}</g>`);
+          } else {
+            // 点位本身也与高优先级标牌冲突时放到底层，确保绝不压盖任何文字
+            influenceLinesLayer.push(`<g class="event-marker" data-risk="${esc(rk.id)}" role="button" tabindex="0" aria-label="${esc(tagTxt)}" transform="translate(${fmt(rx)} ${fmt(ry)})">` +
+              `<circle r="4.5" fill="${info.color}" stroke="#ffffff" stroke-width="1.4"/></g>`);
+          }
+        }
       }
 
       const terrainLabels = [];
@@ -1069,7 +1322,7 @@
         }
       }
 
-      // 6 类公开负面/避坑矢量点位（支持按类别筛选 + 自动避让片区标牌，牵引线置底、图标落空位，绝不遮挡文字）
+      // 6 类公开负面/避坑矢量点位（支持按类别筛选 + 自动避让片区标牌）
       const riskLayer = [];
       const riskUnderLayer = [];
       if (L.risks) {
@@ -1103,14 +1356,51 @@
               `<circle r="10.5" fill="${active ? '#1d1d1f' : info.bg}" stroke="${active ? '#ffffff' : info.color}" stroke-width="${active ? 2 : 1.4}"/>` +
               `${eventGlyph(rType, active ? '#ffffff' : info.color)}</g>`);
           } else {
-            // 极高密度视野退化为底层小圆点，确保绝不覆盖标牌文字
             riskUnderLayer.push(`<g class="event-marker" data-risk="${esc(risk.id)}" role="button" tabindex="0" aria-label="${esc(info.label + ' · ' + risk.name)}" transform="translate(${fmt(rx)} ${fmt(ry)})">` +
               `<circle r="5.5" fill="${info.bg}" stroke="${info.color}" stroke-width="1.4"/></g>`);
           }
         }
       }
 
-      ovParts.push(...terrainLabels, ...lmLayer, ...facLayer, ...riskUnderLayer, ...bannerLayer, ...affLayer, ...riskLayer, ...influenceLayer, ...destLayer);
+      // 近景真实地铁站点浮现（放大到片区近景 k >= 4.4 时自动显示真实站点圆点与站名；选中态站点提升至片区胶囊之上渲染）
+      const stationLayer = [];
+      const selectedStationLayer = [];
+      if ((mf.micro !== false && k >= 4.4 || selectedStation) && atlas.stations?.length) {
+        const stFs = +(9.2 * pinScale).toFixed(1);
+        for (const st of atlas.stations) {
+          const [stName, sx0, sy0] = st;
+          if (stName === '企鹅岛') continue;
+          const isSelSt = Boolean(selectedStation && selectedStation === stName);
+          if (!isSelSt && (mf.micro === false || k < 4.4)) continue;
+          const [sx, sy] = pt([sx0, sy0]);
+          if (sx < 8 || sx > w - 8 || sy < 8 || sy > h - 8) continue;
+          if (!isSelSt && destScreenPts.some(([dx, dy]) => Math.hypot(sx - dx, sy - dy) < 26)) continue;
+          const dotBlocked = !isSelSt && occupied.some(b => sx - 4 < b[2] && sx + 4 > b[0] && sy - 4 < b[3] && sy + 4 > b[1]);
+          if (dotBlocked) continue;
+          const col = stationColor(stName);
+          let lbl = '';
+          if (k >= 5.2 || isSelSt) {
+            const bw = Math.ceil(textWidth(stName, stFs) + 10), bh = Math.ceil(stFs * 1.55);
+            if (isSelSt) {
+              const flipLeft = sx + 7 + bw > w - 8;
+              const rx0 = flipLeft ? -(bw + 7) : 7;
+              lbl = `<rect x="${rx0.toFixed(1)}" y="${(-bh / 2 + 1.2).toFixed(1)}" width="${bw}" height="${bh}" rx="5" fill="rgba(47,38,27,0.18)" pointer-events="none"/>` +
+                `<rect x="${rx0.toFixed(1)}" y="${(-bh / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="5" fill="#1d1d1f" stroke="#ffffff" stroke-width="1.2" pointer-events="none"/>` +
+                `<text class="no-stroke" x="${(rx0 + bw / 2).toFixed(1)}" y="${(stFs * 0.35).toFixed(1)}" text-anchor="middle" fill="#ffffff" font-size="${stFs}" font-weight="700" pointer-events="none">${esc(stName)}</text>`;
+            } else if (reserve(sx + 6, sy - bh / 2, bw, bh)) {
+              lbl = `<rect x="6" y="${(-bh / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="4" fill="rgba(255,253,248,0.86)" stroke="rgba(89,72,52,0.18)" stroke-width="0.7" pointer-events="none"/>` +
+                `<text class="no-stroke" x="${(6 + bw / 2).toFixed(1)}" y="${(stFs * 0.34).toFixed(1)}" text-anchor="middle" fill="#3e362c" font-size="${stFs}" font-weight="600" pointer-events="none">${esc(stName)}</text>`;
+            }
+          }
+          const stMarkup = `<g class="metro-st-pin${isSelSt ? ' is-sel' : ''}" data-station="${esc(stName)}" role="button" tabindex="0" aria-label="${esc(stName + '地铁站')}" transform="translate(${fmt(sx)} ${fmt(sy)})">` +
+            `${isSelSt ? `<circle r="9" fill="${col}" fill-opacity="0.24" pointer-events="none"/>` : ''}` +
+            `<circle r="${isSelSt ? 4.8 : 3.4}" fill="${isSelSt ? col : '#ffffff'}" stroke="${isSelSt ? '#ffffff' : col}" stroke-width="1.8"/>${lbl}</g>`;
+          if (isSelSt) selectedStationLayer.push(stMarkup);
+          else stationLayer.push(stMarkup);
+        }
+      }
+
+      ovParts.push(...influenceLinesLayer, ...terrainLabels, ...stationLayer, ...lmLayer, ...facLayer, ...riskUnderLayer, ...noiseLabelLayer, ...bannerLayer, ...affLayer, ...riskLayer, ...influenceLayer, ...selectedStationLayer, ...destLayer);
       if (reuseGeo) {
         existingGeo.dataset.zoomTier = String(tierForZoom(k));
         existingGeo.dataset.baseK = String(k);
@@ -1128,15 +1418,15 @@
 
     function render(payload) {
       lastPayload = payload;
-      const { state, evalResult, leftInset = 0 } = payload;
+      const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0, selectedStation = '' } = payload;
       const M = (payload.theme || global.NEXT_THEME).map;
       if (state.macroOpen) renderMacro(state, M);
       else if (state.layers?.commute && state.layout === 'radial' && evalResult.dest1) renderRadial(state, evalResult, M, leftInset);
-      else renderGeo(state, evalResult, M, leftInset);
-      return legendMarkup(state, M);
+      else renderGeo(state, evalResult, M, leftInset, selectedStation, topInset, bottomInset);
+      return legendMarkup(state, evalResult, M);
     }
 
-    return { render, camera, project, world };
+    return { render, camera, project, world, effectiveFill };
   }
 
   global.createNextMap = createNextMap;
