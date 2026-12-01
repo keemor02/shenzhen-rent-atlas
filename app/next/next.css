@@ -278,6 +278,130 @@ a:hover { text-decoration: underline; }
   white-space: nowrap;
   flex-shrink: 0;
 }
+.nx-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 5.5px;
+  border-radius: 6px;
+  border: 0.5px solid var(--hairline-strong);
+  background: rgba(255, 253, 248, 0.72);
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.nx-ver-pill:hover {
+  color: var(--fg);
+  border-color: rgba(89, 72, 52, 0.35);
+  background: var(--surface-solid);
+}
+.nx-pop-foot {
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nx-pop-ver-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 0;
+  background: transparent;
+  padding: 2px 2px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted);
+  text-align: left;
+}
+.nx-pop-ver-btn:hover { color: var(--fg); }
+.nx-pop-ver-btn strong { color: var(--fg-secondary); font-weight: 700; }
+
+/* 版本与更新日志轻弹窗 */
+.nx-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(24, 18, 10, 0.34);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.nx-modal-backdrop[hidden] { display: none; }
+.nx-modal-card {
+  width: min(460px, 100%);
+  max-height: min(78dvh, 620px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-solid);
+  border: 0.5px solid var(--hairline-strong);
+  border-radius: 16px;
+  box-shadow: 0 20px 54px rgba(24, 18, 10, 0.24);
+  overflow: hidden;
+}
+.nx-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+.nx-modal-head h3 { margin: 0; font-size: 15.5px; font-weight: 700; color: var(--fg); }
+.nx-cl-body {
+  overflow-y: auto;
+  padding: 12px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nx-cl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 12px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+.nx-cl-item:last-child { border-bottom: 0; padding-bottom: 0; }
+.nx-cl-item-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.nx-cl-ver {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--fill-subtle);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.nx-cl-ver.is-cur { background: var(--good-soft); color: var(--good); }
+.nx-cl-date { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nx-cl-title { font-size: 13px; font-weight: 650; color: var(--fg); }
+.nx-cl-list {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.52;
+  color: var(--fg-secondary);
+}
 
 /* 搜索输入框（原生 recessed gray 质感，无生硬粗框） */
 .nx-search-wrap { position: relative; width: 100%; }
@@ -2848,6 +2972,7 @@ a:hover { text-decoration: underline; }
   .app-shell[data-active-mob-tab="map"] .nx-hero { display: contents; }
   .app-shell[data-active-mob-tab="map"] .nx-brand,
   .app-shell[data-active-mob-tab="map"] .nx-city-pill,
+  .app-shell[data-active-mob-tab="map"] .nx-ver-pill,
   .app-shell[data-active-mob-tab="map"] .nx-brand-right,
   .app-shell[data-active-mob-tab="map"] .nx-work-empty,
   .app-shell[data-active-mob-tab="map"] .nx-work-quick,

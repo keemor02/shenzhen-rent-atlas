@@ -41,7 +41,11 @@
     const atlas = readJson('atlas-v3-data');
     const travel = readJson('journey-data');
     const timing = readJson('time-data');
+    let releaseData = { current: 'v2.1', date: '', releases: [] };
+    try { releaseData = readJson('release-data'); } catch {}
     const theme = global.NEXT_THEME;
+    const verBtnEl = $('#nx-ver-btn');
+    if (verBtnEl && releaseData?.current) verBtnEl.textContent = releaseData.current;
 
     // 注入主题 CSS 变量
     for (const [k, v] of Object.entries(theme.css)) {
@@ -545,7 +549,45 @@
           <div class="nx-chip-group">
             <button type="button" data-toggle-live-tiles aria-pressed="${liveTilesOn}">暖纸街景底图</button>
           </div>
-        </div>` : ''}`;
+        </div>` : ''}
+        <div class="nx-pop-foot">
+          <button type="button" class="nx-pop-ver-btn" data-open-changelog>
+            <span>当前版本 <strong>${esc(releaseData?.current || 'v2.1')}</strong>${atlas?.asOf ? ` · 数据 ${esc(atlas.asOf)}` : ''}</span>
+            <span>更新日志 ›</span>
+          </button>
+        </div>`;
+    }
+
+    function openChangelogModal() {
+      const modal = $('#nx-changelog-modal');
+      if (!modal) return;
+      closePopovers();
+      const envLabel = launcherLive
+        ? '本机联网启动器'
+        : (global.location?.protocol === 'file:' ? '离线单文件版' : '在线网页版');
+      const subEl = $('#nx-cl-sub');
+      if (subEl) {
+        subEl.textContent = `当前 ${releaseData?.current || 'v2.1'}（${releaseData?.date || ''}） · ${envLabel}${atlas?.asOf ? ` · 数据核验 ${atlas.asOf}` : ''}`;
+      }
+      const bodyEl = $('#nx-cl-body');
+      if (bodyEl) {
+        const list = Array.isArray(releaseData?.releases) ? releaseData.releases : [];
+        bodyEl.innerHTML = list.map((rel, idx) => `
+          <article class="nx-cl-item">
+            <div class="nx-cl-item-head">
+              <span class="nx-cl-ver${idx === 0 ? ' is-cur' : ''}">${esc(rel.version)}</span>
+              <span class="nx-cl-title">${esc(rel.title)}</span>
+              <span class="nx-cl-date">${esc(rel.date)}</span>
+            </div>
+            <ul class="nx-cl-list">${(rel.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+          </article>
+        `).join('');
+      }
+      modal.hidden = false;
+    }
+    function closeChangelogModal() {
+      const modal = $('#nx-changelog-modal');
+      if (modal) modal.hidden = true;
     }
 
     function syncWeightsBox() {
@@ -2901,6 +2943,7 @@
 
     document.addEventListener('keydown', ev => {
       if (ev.key === 'Escape') {
+        if (!$('#nx-changelog-modal')?.hidden) { closeChangelogModal(); return; }
         const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
         if (anyPopOpen) { closePopovers(); return; }
         if (confirmDeleteRoomId) { confirmDeleteRoomId = ''; renderSheets(); return; }
@@ -2920,17 +2963,20 @@
     });
 
     document.body.addEventListener('click', ev => {
+      if (ev.target === $('#nx-changelog-modal')) { closeChangelogModal(); return; }
       if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,[data-change-work],[data-prompt-work]')) closePopovers();
       if (confirmDeleteRoomId && !ev.target.closest('[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room]')) {
         confirmDeleteRoomId = '';
         renderSheets();
       }
-      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
+      const el = ev.target.closest('[data-open-changelog],[data-close-changelog],[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
+      if ('openChangelog' in d) { openChangelogModal(); return; }
+      if ('closeChangelog' in d) { closeChangelogModal(); return; }
       if (d.gapRoom) { gapRoomPref = d.gapRoom; renderSheets(); return; }
       if ('toggleLiveTiles' in d) {
         liveTilesOn = !liveTilesOn;

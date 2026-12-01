@@ -543,4 +543,15 @@ test('Feature 2A+2B: honest community-vs-village housingGap across all 117 plate
   const embedded = JSON.parse(m[1]);
   const gapBlob = JSON.stringify(embedded.plates.map(p => p.housingGap));
   assert.doesNotMatch(gapBlob, /安居客|58同城|房天下|贝壳|链家|自如|乐有家|58\.com|anjuke\.com/, 'Sanitized housingGap must never leak commercial platform names or URLs');
+
+  // Verify embedded version badge, changelog modal & dist/meta.json appVersion
+  assert.match(html, /id="nx-ver-btn"/, 'Brand bar must display clickable version badge');
+  assert.match(html, /id="nx-changelog-modal"/, 'Page must embed changelog modal');
+  const relMatch = html.match(/<script[^>]*\bid="release-data"[^>]*>([\s\S]*?)<\/script>/);
+  assert.ok(relMatch, 'Missing embedded release-data changelog JSON');
+  const rel = JSON.parse(relMatch[1]);
+  assert.match(rel.current, /^v\d+\.\d+/, 'Current release version must follow vX.Y format');
+  assert.ok(Array.isArray(rel.releases) && rel.releases.length >= 4, 'Changelog must include release history');
+  const meta = JSON.parse(read('dist/meta.json'));
+  assert.equal(meta.appVersion, rel.current, 'dist/meta.json appVersion must stay in sync with sources/changelog.json');
 });

@@ -56,6 +56,7 @@
               </svg>
               <span class="nx-brand">租房地图</span>
               <span class="nx-city-pill" id="nx-city-slot" title="当前城市：深圳（后续扩展多城切换）">深圳</span>
+              <button type="button" id="nx-ver-btn" class="nx-ver-pill" data-open-changelog title="查看当前版本与更新日志">v2.1</button>
             </div>
             <div class="nx-seg nx-seg-sm" id="nx-track-seg" role="group" aria-label="房源类别">
               <button type="button" data-track="market" aria-pressed="true">市场房</button>
@@ -290,11 +291,26 @@
   </nav>
 
   <datalist id="nx-dest-options"></datalist>
+
+  <!-- 版本号与更新日志轻弹窗 -->
+  <div id="nx-changelog-modal" class="nx-modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="nx-cl-title">
+    <div class="nx-modal-card">
+      <div class="nx-modal-head">
+        <div>
+          <h3 id="nx-cl-title">版本与更新日志</h3>
+          <p id="nx-cl-sub" class="nx-sub-note"></p>
+        </div>
+        <button type="button" class="nx-icon-btn" data-close-changelog aria-label="关闭更新日志">×</button>
+      </div>
+      <div id="nx-cl-body" class="nx-cl-body"></div>
+    </div>
+  </div>
 </div>
 
 <script type="application/json" id="atlas-v3-data">{{data/atlas-v3.json}}</script>
 <script type="application/json" id="journey-data">{{data/journey.json}}</script>
 <script type="application/json" id="time-data">{{data/timing.json}}</script>
+<script type="application/json" id="release-data">{{sources/changelog.json}}</script>
 <script>
 {{app/rail.js}}
 {{app/bus.js}}

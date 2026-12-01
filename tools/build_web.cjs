@@ -232,11 +232,14 @@ function collectMeta(webHtml, versionHash) {
   const atlas = readOptionalJson('data/atlas-v3.json');
   const base = readOptionalJson('data/base.json');
   const aff = readOptionalJson('sources/v3/affordable-housing.json');
+  const rel = readOptionalJson('sources/changelog.json');
   const buf = Buffer.from(webHtml, 'utf8');
   const gz = deterministicGzip(buf);
   const projects = aff?.projects || atlas?.affordableProjects || [];
   return {
     name: 'shenzhen-rent-atlas',
+    appVersion: rel?.current || null,
+    releaseDate: rel?.date || null,
     version: versionHash,
     builtAt: new Date(Date.now() + 8 * 3600000).toISOString().replace('Z', '+08:00'),
     dataAsOf: aff?.asOf || atlas?.asOf || null,
