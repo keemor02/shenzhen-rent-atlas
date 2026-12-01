@@ -34,13 +34,59 @@ function gzipBase64(buf) {
   return zlib.gzipSync(buf, { level: 9 }).toString('base64');
 }
 
+const COMMERCIAL_URL_RE = /(?:58\.com|anjuke\.com|fang\.com|ke\.com|lianjia\.com|ziroom\.com|leyoujia\.com|inboyu\.com|5i5j\.com)/i;
+const COMMERCIAL_NAME_RE = /(?:安居客|58同城|房天下|贝壳|链家|自如|乐有家|泊寓|冠寓|魔方公寓|微棠)/g;
+
+function sanitizeConsumerAtlas(parsed) {
+  if (Array.isArray(parsed.plates)) {
+    for (const pl of parsed.plates) {
+      delete pl.multiSourceRents;
+      if (pl.trend && typeof pl.trend === 'object') {
+        for (const t of Object.values(pl.trend)) {
+          if (t && typeof t === 'object') delete t.url;
+        }
+      }
+    }
+  }
+  if (Array.isArray(parsed.places)) {
+    for (const p of parsed.places) {
+      if (p.marketTrend && typeof p.marketTrend === 'object') {
+        for (const t of Object.values(p.marketTrend)) {
+          if (t && typeof t === 'object') delete t.url;
+        }
+      }
+      if (Array.isArray(p.rents)) {
+        // 消费版剥离单套精确挂牌（grain: "project"）及全部商业中介平台域名与名称，仅保留片区统计区间与官方保租数据
+        p.rents = p.rents
+          .filter(r => r && r.grain !== 'project')
+          .map(r => {
+            const copy = { ...r };
+            if (typeof copy.source === 'string' && COMMERCIAL_URL_RE.test(copy.source)) copy.source = '';
+            if (typeof copy.sourceName === 'string' && COMMERCIAL_NAME_RE.test(copy.sourceName)) {
+              copy.sourceName = '片区行情统计参考';
+            }
+            if (typeof copy.basis === 'string' && COMMERCIAL_NAME_RE.test(copy.basis)) {
+              copy.basis = copy.basis.replace(COMMERCIAL_NAME_RE, '片区统计');
+            }
+            return copy;
+          });
+      }
+    }
+  }
+  if (Array.isArray(parsed.events)) {
+    for (const ev of parsed.events) {
+      if (typeof ev.source === 'string' && COMMERCIAL_URL_RE.test(ev.source)) ev.source = '';
+      if (typeof ev.sourceName === 'string' && COMMERCIAL_NAME_RE.test(ev.sourceName)) ev.sourceName = '公开报道';
+    }
+  }
+}
+
 function inlinePayload(rel) {
   let content = fs.readFileSync(path.join(ROOT, rel), 'utf8').replace(/\r\n/g, '\n');
   if (rel.endsWith('.json')) {
     const parsed = JSON.parse(content);
-    if (rel === 'data/atlas-v3.json' && Array.isArray(parsed.plates)) {
-      // 公开消费版打包剥离品牌公寓商业报价与商业平台来源，符合 DESIGN.md 合规红线并进一步减重
-      for (const pl of parsed.plates) delete pl.multiSourceRents;
+    if (rel === 'data/atlas-v3.json') {
+      sanitizeConsumerAtlas(parsed);
     }
     if (rel === 'data/journey.json') {
       if (parsed.driving?.durations && parsed.driving?.distances) {

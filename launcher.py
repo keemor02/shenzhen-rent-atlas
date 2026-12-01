@@ -179,8 +179,18 @@ def script_data(page,element):
 
 
 def route_locations(page):
-    stations = {r[0]: r[3] for r in script_data(page, 'szdata')['stations']}
-    for node in script_data(page, 'journey-data')['nodes']:
+    stations = {}
+    for key in ('atlas-v3-data', 'szdata'):
+        try:
+            data = script_data(page, key)
+        except ValueError:
+            continue
+        for r in data.get('stations', []):
+            if isinstance(r, list) and len(r) >= 4:
+                stations[r[0]] = r[3]
+        if stations:
+            break
+    for node in script_data(page, 'journey-data').get('nodes', []):
         pt = node.get('coord')
         name = node.get('name')
         if not isinstance(name, str) or not name or not isinstance(pt, list) or len(pt) != 2:
@@ -198,15 +208,24 @@ def adjacent_map(folder):
             body = path.read_text(encoding='utf-8')
         except (OSError, UnicodeDecodeError):
             continue
-        if 'id="fine-data"' in body and 'id="journey-data"' in body:
+        if ('id="atlas-v3-data"' in body or 'id="fine-data"' in body) and 'id="journey-data"' in body:
             files.append(path)
-    return files[0] if len(files) == 1 else None
+    if len(files) == 1:
+        return files[0]
+    for preferred in ('index.html', '深圳租房地图.html'):
+        hit = next((p for p in files if p.name == preferred), None)
+        if hit is not None:
+            return hit
+    return None
 
 
 def open_map(mapfile,port,launch):
     page=mapfile.read_text(encoding='utf-8')
-    atlas=script_data(page,'fine-data')
-    allowed={str(i):r for i,r in enumerate(atlas['markets']) if re.fullmatch(r'https://sz\.zf\.58\.com/zujin/[a-z0-9_-]+/?',r['url'])}
+    try:
+        atlas=script_data(page,'fine-data')
+    except ValueError:
+        atlas=script_data(page,'atlas-v3-data')
+    allowed={str(i):r for i,r in enumerate(atlas.get('markets',[])) if re.fullmatch(r'https://sz\.zf\.58\.com/zujin/[a-z0-9_-]+/?',r.get('url',''))}
     stations=route_locations(page)
 
     class LocalHandler(BaseHTTPRequestHandler):
