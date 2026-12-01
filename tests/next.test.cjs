@@ -554,4 +554,61 @@ test('Feature 2A+2B: honest community-vs-village housingGap across all 117 plate
   assert.ok(Array.isArray(rel.releases) && rel.releases.length >= 4, 'Changelog must include release history');
   const meta = JSON.parse(read('dist/meta.json'));
   assert.equal(meta.appVersion, rel.current, 'dist/meta.json appVersion must stay in sync with sources/changelog.json');
+  assert.equal(rel.author, 'keemor01', 'Release metadata must credit author keemor01');
+});
+
+test('WCAG 2.1 AA contrast & accessibility regression guard (macro badges, metro inks, global tokens, focus & ARIA)', () => {
+  const { store, engine, ctx } = bootNext();
+  const theme = ctx.NEXT_THEME;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // WCAG 2.1 relative luminance & contrast helper
+  const relLum = hex => {
+    const h = hex.replace('#', '');
+    const rgb = [0, 2, 4].map(i => {
+      const c = parseInt(h.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+  };
+  const contrast = (a, b) => {
+    const l1 = relLum(a), l2 = relLum(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  // 1. All 5 core CSS tokens must pass WCAG AA (>= 4.5:1) on primary light surface #fbfbf9
+  for (const key of ['--muted', '--accent', '--good', '--warm', '--gold']) {
+    const r = contrast(theme.css[key], '#fbfbf9');
+    assert.ok(r >= 4.5, `CSS token ${key}=${theme.css[key]} on #fbfbf9 must be >= 4.5:1, got ${r.toFixed(2)}:1`);
+  }
+
+  // 2. All 17 Shenzhen Metro line badges with metroInk() must pass WCAG AA (>= 4.5:1)
+  const { METRO_COLORS, metroInk } = ctx.NextEventIcons;
+  for (const [line, bg] of Object.entries(METRO_COLORS)) {
+    const fg = metroInk(line);
+    const r = contrast(fg, bg);
+    assert.ok(r >= 4.5, `Metro line ${line} (${fg} on ${bg}) must pass WCAG AA >= 4.5:1, got ${r.toFixed(2)}:1`);
+  }
+
+  // 3. renderMacro must wrap every district label in high-contrast warm-white badge (solving dark burgundy Nanshan/Futian!)
+  const fakeSvg = makeFakeSvg(1440, 900);
+  const map = ctx.createNextMap(fakeSvg, atlas, engine, timing, esc);
+  store.state.macroOpen = true;
+  store.state.macroMetric = 'community';
+  const ev = engine.evaluateAll(store.state, store);
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /class="nx-macro-badge"/, 'Macro district labels must render inside high-contrast badge pills');
+  assert.match(fakeSvg.innerHTML, /nx-macro-badge[\s\S]*?南山[\s\S]*?118元\/㎡/, 'Nanshan macro badge must display readable label & value');
+
+  // 4. HTML semantics, keyboard order, focus visibility & About/Disclaimer colophon
+  const html = read('index.html');
+  const css = read('app/next/next.css');
+  assert.match(html, /<h1 class="sr-only">租房地图 · 深圳<\/h1>/, 'Page must include top-level h1 heading');
+  assert.match(html, /class="nx-skip-link"/, 'Page must provide Skip Link for keyboard users');
+  assert.ok(html.indexOf('id="nx-sheet"') < html.indexOf('id="nx-svg"'), 'Side sheet must precede SVG in DOM order to prevent 187-Tab keyboard trap');
+  assert.doesNotMatch(css, /#nx-svg\s+:focus\s*\{\s*outline:\s*none;\s*\}/, 'SVG focus outline must never be unconditionally suppressed');
+  assert.match(css, /:focus-visible/, 'CSS must style explicit :focus-visible rings');
+  assert.match(css, /prefers-reduced-motion:\s*reduce/, 'CSS must honor prefers-reduced-motion');
+  assert.doesNotMatch(html, /role="tablist"/, 'Segmented toggle controls using aria-pressed must not misuse role="tablist"');
+  assert.match(html, /在联系中介之前，先把这座城市看明白|零广告 · 零商业房源/, 'About modal must include geek manifesto and zero-ad/zero-listing disclaimer');
 });

@@ -16,14 +16,13 @@
 <body>
 
 <div id="app-shell" class="app-shell" data-active-mob-tab="map">
-  <!-- 全屏边缘到边缘地图舞台（塞尔达旷野色块画风；联网启动器可选叠加样式 D 暖纸街景底图） -->
+  <h1 class="sr-only">租房地图 · 深圳</h1>
+  <a href="#nx-omni-input" class="nx-skip-link">跳到搜索与推荐片区</a>
+  <!-- 全屏边缘到边缘地图舞台（DOM 中侧栏优先于 SVG，保证键盘 Tab 直达搜索与列表，视觉叠放层级不变） -->
   <main id="nx-stage" class="nx-stage">
-    <div id="nx-tile-layer" class="nx-tile-layer" aria-hidden="true" hidden></div>
-    <svg id="nx-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="租房地图 · 深圳"></svg>
-
     <!-- 侧栏收起时的左上极简唤起按钮（仅桌面收起态显示） -->
     <button type="button" id="nx-side-open" class="nx-float-icon nx-side-open" hidden title="展开列表" aria-label="展开左侧列表">
-      <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.5"/><path d="M6.8 3v12"/></svg>
+      <svg width="16" height="16" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.2" y="3" width="13.6" height="12" rx="2.5"/><path d="M6.8 3v12"/></svg>
     </button>
 
     <!-- 桌面左侧悬浮毛玻璃面板（Apple Maps macOS 风格）/ 手机端顶部浮窗 + 列表容器 -->
@@ -33,7 +32,7 @@
         <div class="nx-sheet-brand-row">
           <div class="nx-brand-left">
             <div class="nx-brand-lockup">
-              <svg class="nx-brand-ico" width="24" height="24" viewBox="0 0 512 512" aria-hidden="true">
+              <svg class="nx-brand-ico" width="24" height="24" viewBox="0 0 512 512" aria-hidden="true" focusable="false">
                 <defs><clipPath id="nx-brand-win"><path d="M122,226 A134,134 0 0,1 390,226 L390,378 C390,390 380,400 368,400 L144,400 C132,400 122,390 122,378 Z"/></clipPath></defs>
                 <rect width="512" height="512" rx="112" fill="#357443"/>
                 <g clip-path="url(#nx-brand-win)">
@@ -56,7 +55,7 @@
               </svg>
               <span class="nx-brand">租房地图</span>
               <span class="nx-city-pill" id="nx-city-slot" title="当前城市：深圳（后续扩展多城切换）">深圳</span>
-              <button type="button" id="nx-ver-btn" class="nx-ver-pill" data-open-changelog title="查看当前版本与更新日志">v2.1</button>
+              <button type="button" id="nx-ver-btn" class="nx-ver-pill" data-open-changelog="about" title="关于本图、免责声明与更新日志" aria-label="关于本图与更新日志">v2.2</button>
             </div>
             <div class="nx-seg nx-seg-sm" id="nx-track-seg" role="group" aria-label="房源类别">
               <button type="button" data-track="market" aria-pressed="true">市场房</button>
@@ -65,7 +64,7 @@
           </div>
           <div class="nx-brand-right">
             <button type="button" id="nx-side-close" class="nx-icon-btn nx-only-desk" title="收起侧栏" aria-label="收起侧栏">
-              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3" width="13.6" height="12" rx="2.5"/><path d="M6.8 3v12"/></svg>
+              <svg width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="2.2" y="3" width="13.6" height="12" rx="2.5"/><path d="M6.8 3v12"/></svg>
             </button>
           </div>
         </div>
@@ -100,8 +99,8 @@
         <!-- 原生风格搜索框（未设上班地/点更换时搜上班地；已设上班地后聚焦查片区） -->
         <div class="nx-search-wrap" id="nx-search-wrap">
           <div class="nx-search-field" id="nx-search-box">
-            <svg class="nx-search-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7 14 14"/></svg>
-            <input id="nx-omni-input" type="text" autocomplete="off" placeholder="搜公司、园区或地铁站（设为上班地）">
+            <svg class="nx-search-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="7" cy="7" r="4.8"/><path d="M10.7 10.7 14 14"/></svg>
+            <input id="nx-omni-input" type="text" autocomplete="off" aria-label="搜索上班地或居住片区" placeholder="搜公司、园区或地铁站（设为上班地）">
             <button type="button" id="nx-search-clear" class="nx-clear-btn" hidden aria-label="清除搜索">×</button>
           </div>
           <div id="nx-omni-pop" class="nx-omni-pop" hidden></div>
@@ -147,7 +146,7 @@
             <div class="nx-cond-field-head">
               <span class="nx-cond-lbl">期望面积 <small>按面积估月租</small></span>
               <label class="nx-mini-input">
-                <input id="nx-sqm-input" type="number" min="10" max="260" step="5" placeholder="单价">
+                <input id="nx-sqm-input" type="number" min="10" max="260" step="5" aria-label="期望居住面积（平方米）" placeholder="单价">
                 <span>㎡</span>
               </label>
             </div>
@@ -164,7 +163,7 @@
             <div class="nx-cond-field-head">
               <span class="nx-cond-lbl">月租预算</span>
               <label class="nx-mini-input">
-                <input id="nx-budget-input" type="number" min="500" max="100000" step="100" placeholder="不限">
+                <input id="nx-budget-input" type="number" min="500" max="100000" step="100" aria-label="月租预算上限（元）" placeholder="不限">
                 <span>元</span>
               </label>
             </div>
@@ -190,10 +189,10 @@
                 <span class="nx-cond-lbl">备选工作地（兼顾下一份工作）</span>
                 <div class="nx-cond-inputs">
                   <label class="nx-inline-input">
-                    <input id="nx-work2-input" type="text" list="nx-dest-options" autocomplete="off" placeholder="如 企鹅岛">
+                    <input id="nx-work2-input" type="text" list="nx-dest-options" autocomplete="off" aria-label="备选工作地" placeholder="如 企鹅岛">
                   </label>
                   <label class="nx-inline-input" style="max-width:110px">
-                    <input id="nx-limit2-input" type="number" min="10" max="120" step="5" placeholder="上限">
+                    <input id="nx-limit2-input" type="number" min="10" max="120" step="5" aria-label="备选工作地通勤上限（分钟）" placeholder="上限">
                     <span>分</span>
                   </label>
                 </div>
@@ -209,7 +208,7 @@
 
         <!-- 桌面侧栏主切换（原生 Apple Segmented Control） -->
         <div class="nx-main-seg-wrap nx-only-desk" id="nx-side-tabs-wrap">
-          <div class="nx-seg nx-seg-fill" id="nx-side-tabs" role="tablist">
+          <div class="nx-seg nx-seg-fill" id="nx-side-tabs" role="group" aria-label="主面板切换">
             <button type="button" data-side-tab="top" aria-pressed="true">推荐片区</button>
             <button type="button" data-side-tab="pk" aria-pressed="false">收藏与看房 <span id="nx-pk-count" class="nx-inline-count">0</span></button>
           </div>
@@ -224,9 +223,13 @@
       </div>
     </aside>
 
+    <!-- 地图底图与矢量舞台（视觉层级 z-index: 0/1 位于侧栏下方；键盘 Tab 紧跟在主交互面板之后） -->
+    <div id="nx-tile-layer" class="nx-tile-layer" aria-hidden="true" hidden></div>
+    <svg id="nx-svg" tabindex="0" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="租房地图 · 深圳"></svg>
+
     <!-- 状态轻提示、近景实时视野片区胶囊（方案 C · 非模态）& 桌面鼠标速览卡 -->
-    <div id="nx-toast" class="nx-toast" role="status" hidden></div>
-    <button type="button" id="nx-viewport-plate" class="nx-viewport-plate" hidden aria-live="polite" title="当前视野中心所属片区，点击查看详情"></button>
+    <div id="nx-toast" class="nx-toast" role="status" aria-live="polite" hidden></div>
+    <button type="button" id="nx-viewport-plate" class="nx-viewport-plate" hidden title="当前视野中心所属片区，点击查看详情"></button>
     <div id="nx-hover" class="nx-hover" hidden aria-hidden="true"></div>
 
     <!-- 地图右上角悬浮图层入口（Apple Maps 极简布局） -->
@@ -234,7 +237,7 @@
       <button type="button" id="nx-explore-hud" class="nx-glass-pill nx-explore-hud" data-explore-hud title="你的探索进度：点开过 / 收藏 / 实地看过的片区" hidden></button>
       <div class="nx-pop-anchor">
         <button type="button" id="nx-more-btn" class="nx-glass-pill" aria-expanded="false">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14 5.5 8 8.8 2 5.5z"/><path d="m2 8.6 6 3.3 6-3.3"/><path d="m2 11.4 6 3.3 6-3.3"/></svg>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 2.2 14 5.5 8 8.8 2 5.5z"/><path d="m2 8.6 6 3.3 6-3.3"/><path d="m2 11.4 6 3.3 6-3.3"/></svg>
           <span>图层</span>
           <i id="nx-more-dot" class="nx-dot" hidden></i>
         </button>
@@ -260,47 +263,51 @@
     <!-- 地图右下角原生缩放胶囊 -->
     <div class="nx-zoom-pill" id="nx-zoom-box" aria-label="缩放">
       <button type="button" data-zoom="in" title="放大" aria-label="放大">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
       </button>
       <button type="button" data-zoom="out" title="缩小" aria-label="缩小">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3.2 8h9.6"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true" focusable="false"><path d="M3.2 8h9.6"/></svg>
       </button>
       <button type="button" data-zoom="reset" title="全深圳视野" aria-label="重置全城视野">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="2.2"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2"/></svg>
       </button>
     </div>
 
     <!-- 手机端地图模式拖拽详情抽屉 -->
-    <section id="nx-mobile-sheet" class="nx-mobile-sheet" hidden aria-live="polite"></section>
+    <section id="nx-mobile-sheet" class="nx-mobile-sheet" hidden aria-label="片区详情抽屉"></section>
   </main>
 
   <!-- 手机端原生毛玻璃底部三 Tab -->
   <nav id="nx-mobile-tabs" class="nx-mobile-tabs" aria-label="底部导航">
     <button type="button" data-mob-tab="map" aria-pressed="true">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5.5 7.5 3.5 12.5 5.5 17 3.5v11l-4.5 2-5-2-4.5 2z"/><path d="M7.5 3.5v11M12.5 5.5v11"/></svg>
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 5.5 7.5 3.5 12.5 5.5 17 3.5v11l-4.5 2-5-2-4.5 2z"/><path d="M7.5 3.5v11M12.5 5.5v11"/></svg>
       <span>探索</span>
     </button>
     <button type="button" data-mob-tab="top" aria-pressed="false">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5h12M4 10h12M4 14.5h8"/></svg>
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 5.5h12M4 10h12M4 14.5h8"/></svg>
       <span>推荐</span>
     </button>
     <button type="button" data-mob-tab="pk" aria-pressed="false">
-      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 3.2 2.1 4.2 4.6.7-3.3 3.2.8 4.6-4.2-2.2-4.2 2.2.8-4.6-3.3-3.2 4.6-.7z"/></svg>
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10 3.2 2.1 4.2 4.6.7-3.3 3.2.8 4.6-4.2-2.2-4.2 2.2.8-4.6-3.3-3.2 4.6-.7z"/></svg>
       <span>收藏看房<em id="nx-mob-pk-badge" hidden>0</em></span>
     </button>
   </nav>
 
   <datalist id="nx-dest-options"></datalist>
 
-  <!-- 版本号与更新日志轻弹窗 -->
+  <!-- 关于本图（极客宣言与免责声明）& 更新日志轻弹窗 -->
   <div id="nx-changelog-modal" class="nx-modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="nx-cl-title">
     <div class="nx-modal-card">
       <div class="nx-modal-head">
-        <div>
-          <h3 id="nx-cl-title">版本与更新日志</h3>
+        <div class="nx-modal-head-main">
+          <h2 id="nx-cl-title">关于本图</h2>
           <p id="nx-cl-sub" class="nx-sub-note"></p>
         </div>
-        <button type="button" class="nx-icon-btn" data-close-changelog aria-label="关闭更新日志">×</button>
+        <button type="button" class="nx-icon-btn" data-close-changelog aria-label="关闭窗口">×</button>
+      </div>
+      <div class="nx-modal-tabs" role="group" aria-label="窗口内容切换">
+        <button type="button" data-cl-tab="about" aria-pressed="true">关于与声明</button>
+        <button type="button" data-cl-tab="log" aria-pressed="false">更新日志</button>
       </div>
       <div id="nx-cl-body" class="nx-cl-body"></div>
     </div>

@@ -405,7 +405,7 @@ test('Built index.html has lossless packed driving matrix, valid JS syntax, stri
   assert.match(html, /id="atlas-v3-data"/);
   assert.match(html, /id="nx-sheet"/);
   assert.match(html, /id="nx-mobile-tabs"/);
-  assert.match(html, /#nx-svg :focus \{ outline: none; \}/);
+  assert.match(html, /#nx-svg :focus:not\(:focus-visible\) \{ outline: none; \}/);
   assert.match(html, /#nx-svg text\.no-stroke \{ stroke: none;/);
   assert.doesNotMatch(html, /zu\.ke\.com|ziroom\.com|leyoujia\.com|inboyu\.com/, 'Flagship UI must not embed third-party commercial rental platform referral deep-links');
 

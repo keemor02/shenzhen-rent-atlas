@@ -2,38 +2,42 @@
 (function (global) {
   'use strict';
 
-  // 6 类公开负面/避坑纯矢量图标（既用于地图风险点位，也嵌入片区近景/图层副条）
+  // 6 类公开负面/避坑纯矢量图标（既用于地图风险点位，也嵌入片区近景/图层副条；darkColor 保障深底胶囊 ≥8:1 可读性）
   const EVENT_TYPES = {
-    works:  { label: '施工绕行', color: '#c46a10', bg: '#fff4e5', icon: '<path d="M-8 -4H8V2H-8ZM-5 2V7M5 2V7M-6 0l3-4M0 0l3-4M6 0l2-3"/>' },
-    air:    { label: '工业气味', color: '#6b7d1a', bg: '#f4f7e4', icon: '<path d="M-8 6V-1l5 2v-4l6 3v-5h3l1 11ZM3-8q-2-2 1-3m1 3q3-1 3-3"/>' },
-    rail:   { label: '轨道噪声', color: '#6b4dc4', bg: '#f3efff', icon: '<rect x="-8" y="-7" width="9" height="12" rx="2"/><path d="M-7-3H0M-6 7l2-2m4 2-2-2M4-3q4 3 0 6m3-9q7 6 0 12"/>' },
-    flight: { label: '航空噪声', color: '#1b6fa8', bg: '#eaf5fc', icon: '<path d="M0-9c1 0 1.5 1.2 1.5 3.2V-2L8 3v2L1.5 2.2v3.5L4 8v1L0 7.5-4 9V8l2.5-2.3V2.2L-8 5V3l6.5-5v-3.8C-1.5-7.8-1-9 0-9Z" fill="currentColor" stroke="none"/>' },
-    crowd:  { label: '枢纽客流', color: '#a66b08', bg: '#fdf4e1', icon: '<circle cx="-2" cy="-4.5" r="2.6"/><path d="M-8 6V4a6 6 0 0 1 12 0v2ZM4-6a2.5 2.5 0 0 1 0 5m2 2q3 .5 3 5"/>' },
-    noise:  { label: '生活噪声', color: '#b83246', bg: '#fdecef', icon: '<path d="M-8-3h4l5-4V7l-5-4h-4ZM4-3q3 3 0 6m3-9q6 6 0 12"/>' },
+    works:  { label: '施工绕行', color: '#b45c08', darkColor: '#fbbf24', bg: '#fff4e5', icon: '<path d="M-8 -4H8V2H-8ZM-5 2V7M5 2V7M-6 0l3-4M0 0l3-4M6 0l2-3"/>' },
+    air:    { label: '工业气味', color: '#586910', darkColor: '#bef264', bg: '#f4f7e4', icon: '<path d="M-8 6V-1l5 2v-4l6 3v-5h3l1 11ZM3-8q-2-2 1-3m1 3q3-1 3-3"/>' },
+    rail:   { label: '轨道噪声', color: '#5e3ec0', darkColor: '#c4b5fd', bg: '#f3efff', icon: '<rect x="-8" y="-7" width="9" height="12" rx="2"/><path d="M-7-3H0M-6 7l2-2m4 2-2-2M4-3q4 3 0 6m3-9q7 6 0 12"/>' },
+    flight: { label: '航空噪声', color: '#146296', darkColor: '#7dd3fc', bg: '#eaf5fc', icon: '<path d="M0-9c1 0 1.5 1.2 1.5 3.2V-2L8 3v2L1.5 2.2v3.5L4 8v1L0 7.5-4 9V8l2.5-2.3V2.2L-8 5V3l6.5-5v-3.8C-1.5-7.8-1-9 0-9Z" fill="currentColor" stroke="none"/>' },
+    crowd:  { label: '枢纽客流', color: '#8a5500', darkColor: '#fcd34d', bg: '#fdf4e1', icon: '<circle cx="-2" cy="-4.5" r="2.6"/><path d="M-8 6V4a6 6 0 0 1 12 0v2ZM4-6a2.5 2.5 0 0 1 0 5m2 2q3 .5 3 5"/>' },
+    noise:  { label: '生活噪声', color: '#a8283c', darkColor: '#fda4af', bg: '#fdecef', icon: '<path d="M-8-3h4l5-4V7l-5-4h-4ZM4-3q3 3 0 6m3-9q6 6 0 12"/>' },
   };
 
-  // 深圳地铁真实线路色
+  // 深圳地铁真实线路色（4/11 号线略加深以保证白字 ≥5.2:1，其余 15 条明色线路经 metroInk 统一配深墨字 ≥4.8:1）
   const METRO_COLORS = {
-    '1': '#28b865', '2/8': '#e68c42', '2': '#e68c42', '3': '#39a7e0', '4': '#e24c4b',
+    '1': '#28b865', '2/8': '#e68c42', '2': '#e68c42', '3': '#39a7e0', '4': '#c83332',
     '5': '#a66bd4', '6': '#34b3a0', '7': '#3e8ce0', '9': '#b88565', '10': '#eb6ca2',
-    '11': '#c75b86', '12': '#bf98de', '13': '#f09a43', '14': '#e8c448', '16': '#5d8be0',
+    '11': '#a83c67', '12': '#bf98de', '13': '#f09a43', '14': '#e8c448', '16': '#5d8be0',
     '6支': '#5fc4b4', '20': '#7fc2e3',
   };
+  const DARK_METRO_LINES = new Set(['4', '11']);
+  function metroInk(lineId) {
+    return DARK_METRO_LINES.has(String(lineId || '').replace(/号线$/, '')) ? '#ffffff' : '#1d1d1f';
+  }
 
   const BUFF_GLYPHS = {
-    mall:   { color: '#1479b8', path: 'M2 4h6l.7 5.2H1.3ZM3.4 4V2.8a1.6 1.6 0 0 1 3.2 0V4' },
-    park:   { color: '#1f7a44', path: 'M5 1.2L2.2 5.6h1.6L1.8 8.2h6.4L6.2 5.6h1.6ZM5 8.2V9.6' },
-    health: { color: '#c43e29', path: 'M5 1.8v6.4M1.8 5h6.4' },
-    school: { color: '#6b4dc4', path: 'M1 4.4L5 2.2l4 2.2-4 2.2ZM2.6 5.4v2.3L5 8.9l2.4-1.2V5.4' },
+    mall:   { color: '#0e69a3', path: 'M2 4h6l.7 5.2H1.3ZM3.4 4V2.8a1.6 1.6 0 0 1 3.2 0V4' },
+    park:   { color: '#176c3d', path: 'M5 1.2L2.2 5.6h1.6L1.8 8.2h6.4L6.2 5.6h1.6ZM5 8.2V9.6' },
+    health: { color: '#b8331e', path: 'M5 1.8v6.4M1.8 5h6.4' },
+    school: { color: '#5e3ec0', path: 'M1 4.4L5 2.2l4 2.2-4 2.2ZM2.6 5.4v2.3L5 8.9l2.4-1.2V5.4' },
   };
 
-  // 代表住区文字参考分类标签（仅用于片区详情折叠参考，不在地图撒点）
+  // 代表住区文字参考分类标签（仅用于片区详情折叠参考，不在地图撒点；全色阶 ≥5.3:1）
   const MICRO_TYPES = {
-    modernEstate: { label: '花园小区', short: '花园', color: '#1d7a46', bg: '#e6f6ec' },
-    oldEstate:    { label: '老小区',   short: '老小区', color: '#1b6fa8', bg: '#e8f4fc' },
-    village:      { label: '城中村',   short: '城中村', color: '#b86416', bg: '#fdf2e4' },
-    apartment:    { label: '公寓',     short: '公寓',   color: '#6b4dc4', bg: '#f2edff' },
-    affordable:   { label: '保租房',   short: '保租',   color: '#14848c', bg: '#e6f6f7' },
+    modernEstate: { label: '花园小区', short: '花园', color: '#176c3d', bg: '#e6f6ec' },
+    oldEstate:    { label: '老小区',   short: '老小区', color: '#155c8c', bg: '#e8f4fc' },
+    village:      { label: '城中村',   short: '城中村', color: '#9a500c', bg: '#fdf2e4' },
+    apartment:    { label: '公寓',     short: '公寓',   color: '#5b39b8', bg: '#f2edff' },
+    affordable:   { label: '保租房',   short: '保租',   color: '#0f6e75', bg: '#e6f6f7' },
   };
 
   function eventTypeFor(risk) {
@@ -62,7 +66,7 @@
     return { text, color };
   }
 
-  global.NextEventIcons = { EVENT_TYPES, METRO_COLORS, MICRO_TYPES, eventTypeFor, eventIconSvg, formatMetroTag };
+  global.NextEventIcons = { EVENT_TYPES, METRO_COLORS, MICRO_TYPES, metroInk, eventTypeFor, eventIconSvg, formatMetroTag };
 
   function textWidth(str, fontSize) {
     let total = 0;
@@ -434,8 +438,8 @@
         const bx = px - sw / 2 + hit[0], by = py - sh / 2 + hit[1];
         const aria = `${pl.district}·${pl.name}片区（超出当前筛选条件）`;
         return `<g class="nx-pill is-muted" data-plate="${esc(pl.id)}" data-tier="muted" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${bx.toFixed(1)} ${by.toFixed(1)}) scale(${mScale.toFixed(3)})">` +
-          `<rect x="0" y="0" width="${mw}" height="${mh}" rx="${(mh / 2).toFixed(1)}" fill="rgba(255,253,248,0.78)" stroke="rgba(92,74,50,0.22)" stroke-width="0.8"/>` +
-          `<text class="no-stroke" x="${(mw / 2).toFixed(1)}" y="${(mh / 2 + 3.3).toFixed(1)}" text-anchor="middle" fill="#6f6558" font-size="${fsM}" font-weight="600">${esc(nm)}</text></g>`;
+          `<rect x="0" y="0" width="${mw}" height="${mh}" rx="${(mh / 2).toFixed(1)}" fill="rgba(255,253,248,0.92)" stroke="rgba(92,74,50,0.28)" stroke-width="0.8"/>` +
+          `<text class="no-stroke" x="${(mw / 2).toFixed(1)}" y="${(mh / 2 + 3.3).toFixed(1)}" text-anchor="middle" fill="#4c4236" font-size="${fsM}" font-weight="600">${esc(nm)}</text></g>`;
       }
 
       // 严格遵循图层面板开关：人口密度 / 溢价捡漏 / 避坑图标关闭后即真正隐藏，不再被缩放强行常驻
@@ -470,8 +474,8 @@
       const aria = `${pl.district}·${pl.name}片区${mObj.text ? ' · ' + mObj.text : ''}`;
       const renderRankChip = (xPos) => {
         if (!topRank || saved) return { w: 0, svg: '' };
-        const badgeBg = active ? (topRank === 1 ? '#d99a1e' : '#2d8654') : (topRank === 1 ? '#c88a12' : '#1d7a46');
-        const badgeInk = active && topRank === 1 ? '#1d160b' : '#ffffff';
+        const badgeBg = active ? (topRank === 1 ? '#d99a1e' : '#176c3d') : (topRank === 1 ? '#d99a1e' : '#176c3d');
+        const badgeInk = topRank === 1 ? '#1d160b' : '#ffffff';
         const bw = 20, bh = 14.5;
         return {
           w: bw + 5,
@@ -482,7 +486,7 @@
 
       const buildAlert = (headXNum, hw) => {
         if (!topAlert || !row.eligible) return '';
-        const aFill = topAlert.level === 'surge' ? M.pillWarm : topAlert.level === 'drop' ? M.pillGood : '#b88316';
+        const aFill = topAlert.level === 'surge' ? M.pillWarm : topAlert.level === 'drop' ? M.pillGood : '#9e6600';
         return `<g class="nx-alert-badge alert-${topAlert.level}" transform="translate(${(headXNum + hw - 1.5).toFixed(1)} 1.5)" pointer-events="none">` +
           `<circle r="6" fill="${aFill}" stroke="#ffffff" stroke-width="1.3"/>` +
           `<text class="no-stroke" x="0" y="3.2" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="900">!</text></g>`;
@@ -662,7 +666,8 @@
                 partsSub.push(`<g transform="translate(${cx.toFixed(1)} 3.2)" fill="none" stroke="${active ? '#d1d1d6' : it.g.color}" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="${it.g.path}"/></g>`);
               } else if (it.kind === 'risk') {
                 const info = EVENT_TYPES[it.type];
-                partsSub.push(`<g transform="translate(${(cx + 5.5).toFixed(1)} 8.2) scale(0.54)" fill="none" stroke="${info.color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${info.color}">${info.icon}</g>`);
+                const rCol = active ? (info.darkColor || '#fbbf24') : info.color;
+                partsSub.push(`<g transform="translate(${(cx + 5.5).toFixed(1)} 8.2) scale(0.54)" fill="none" stroke="${rCol}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:${rCol}">${info.icon}</g>`);
               }
               cx += it.w + 4;
             };
@@ -837,9 +842,18 @@
         const [x, y] = pt(d.a);
         if (x < 10 || x > w - 10 || y < 10 || y > h - 10) continue;
         const val = m.val(d);
+        const nameTxt = d.n.replace(/新区$|区$/, '');
         const txt = val != null ? m.fmt(val, d) : '—';
-        parts.push(`<text class="no-stroke" x="${x.toFixed(1)}" y="${(y - 2).toFixed(1)}" text-anchor="middle" fill="${M.pillText}" font-size="12" font-weight="700">${esc(d.n.replace(/新区$|区$/, ''))}</text>`);
-        parts.push(`<text class="no-stroke" x="${x.toFixed(1)}" y="${(y + 12).toFixed(1)}" text-anchor="middle" fill="${M.radialText}" font-size="10.5" font-weight="600">${esc(txt)}</text>`);
+        const bw = Math.ceil(Math.max(textWidth(nameTxt, 12), textWidth(txt, 10.5)) + 16);
+        const bh = 31;
+        parts.push(
+          `<g class="nx-macro-badge" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})" pointer-events="none">` +
+          `<rect x="${(-bw / 2).toFixed(1)}" y="${(-bh / 2 + 1.4).toFixed(1)}" width="${bw}" height="${bh}" rx="8.5" fill="rgba(47,38,27,0.16)"/>` +
+          `<rect x="${(-bw / 2).toFixed(1)}" y="${(-bh / 2).toFixed(1)}" width="${bw}" height="${bh}" rx="8.5" fill="rgba(255,255,252,0.94)" stroke="rgba(54,44,31,0.28)" stroke-width="0.9"/>` +
+          `<text class="no-stroke" x="0" y="-1.8" text-anchor="middle" fill="${M.pillText}" font-size="12" font-weight="700">${esc(nameTxt)}</text>` +
+          `<text class="no-stroke" x="0" y="11.2" text-anchor="middle" fill="#4f4232" font-size="10.5" font-weight="650">${esc(txt)}</text>` +
+          `</g>`
+        );
       }
       parts.push('</g>');
       svg.innerHTML = parts.join('');
@@ -906,7 +920,7 @@
         const aria = `${row.plate.name}片区 · ${row.route.minutes}分钟 · ${row.fit.total}分`;
         dotsSvg.push(`<g data-plate="${esc(row.plate.id)}" role="button" tabindex="0" aria-label="${esc(aria)}" transform="translate(${px.toFixed(1)} ${py.toFixed(1)})">` +
           `${active || saved ? `<circle r="${active ? 10 : 8}" fill="none" stroke="${active ? M.selectedStroke : M.destColor}" stroke-width="1.8"/>` : ''}` +
-          `<circle r="${active ? 6 : 4.4}" fill="${dotFill}" stroke="${M.pillBg}" stroke-width="1.4"/></g>`);
+          `<circle r="${active ? 6 : 4.6}" fill="${dotFill}" stroke="${active ? '#ffffff' : '#463726'}" stroke-width="1.4"/></g>`);
         if (active || saved || row.eligible) {
           const metric = state.sqm > 0 && row.estMonthly ? `约${fmtShortMoney(row.estMonthly)}` : `${row.route.minutes}分`;
           const shortN = String(row.plate.name || '').split('·')[0];
@@ -916,7 +930,7 @@
           const hit = tries.find(([lx, ly]) => canLabel(lx, ly, bw, 18));
           if (hit) {
             const [lx, ly] = hit;
-            labelsSvg.push(`<g data-plate="${esc(row.plate.id)}" role="button" tabindex="0">` +
+            labelsSvg.push(`<g data-plate="${esc(row.plate.id)}" aria-hidden="true">` +
               `<rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${bw.toFixed(0)}" height="18" rx="9" fill="${active ? M.activePillBg : M.pillBg}" stroke="${active ? M.activePillBorder : M.pillBorder}" stroke-width="0.9"/>` +
               `<text class="no-stroke" x="${(lx + 6).toFixed(1)}" y="${(ly + 12.5).toFixed(1)}" fill="${active ? M.activePillText : M.pillText}" font-size="10.5" font-weight="650">${esc(text)}</text></g>`);
           }
@@ -1171,9 +1185,9 @@
         for (const mig of atlas.migrations) {
           const [x1, y1] = pt(mig.fromXy), [x2, y2] = pt(mig.toXy);
           const mx = (x1 + x2) / 2, my = (y1 + y2) / 2 - 20;
-          parts.push(`<path class="migration-arc" d="M${fmt(x1)},${fmt(y1)} Q${fmt(mx)},${fmt(my)} ${fmt(x2)},${fmt(y2)}" fill="none" stroke="#a66b08" stroke-width="1.6" stroke-dasharray="5 3" opacity="0.78" marker-end="url(#nx-arrow)" pointer-events="none"/>`);
+          parts.push(`<path class="migration-arc" d="M${fmt(x1)},${fmt(y1)} Q${fmt(mx)},${fmt(my)} ${fmt(x2)},${fmt(y2)}" fill="none" stroke="#7f4e00" stroke-width="1.6" stroke-dasharray="5 3" opacity="0.86" marker-end="url(#nx-arrow)" pointer-events="none"/>`);
           if (k >= 1.75) {
-            parts.push(`<text class="no-stroke" x="${fmt(mx)}" y="${fmt(my + 4)}" text-anchor="middle" fill="#6b4504" font-size="10" font-weight="700">${esc(mig.label)}</text>`);
+            parts.push(`<text x="${fmt(mx)}" y="${fmt(my + 4)}" text-anchor="middle" fill="#593802" stroke="rgba(255,253,248,0.94)" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke fill" font-size="10" font-weight="700" pointer-events="none">${esc(mig.label)}</text>`);
           }
         }
       }
@@ -1329,7 +1343,7 @@
           const [ox, oy] = off;
           const col = pr.phase === 'active' ? M.affColors.active : pr.phase === 'upcoming' ? M.affColors.upcoming : M.affColors.recent;
           const stem = (ox || oy) ? `<line x1="${fmt(-ox / pinScale)}" y1="${fmt(-oy / pinScale)}" x2="0" y2="0" stroke="${col}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7" pointer-events="none"/><circle cx="${fmt(-ox / pinScale)}" cy="${fmt(-oy / pinScale)}" r="3" fill="${col}" stroke="#ffffff" stroke-width="1" pointer-events="none"/>` : '';
-          affLayer.push(`<g class="aff-pin" data-aff="${esc(pr.id)}" role="button" tabindex="0" transform="translate(${fmt(ax + ox)} ${fmt(ay + oy)}) scale(${pinScale.toFixed(3)})">` +
+          affLayer.push(`<g class="aff-pin" data-aff="${esc(pr.id)}" role="button" tabindex="0" aria-label="${esc(pr.name + ' · ' + pr.phaseLabel)}" transform="translate(${fmt(ax + ox)} ${fmt(ay + oy)}) scale(${pinScale.toFixed(3)})">` +
             stem +
             `<rect x="${fmt(-bw / 2)}" y="${fmt(-bh / 2 + 1.4)}" width="${bw}" height="${bh}" rx="10.5" fill="rgba(47,38,27,0.13)" pointer-events="none"/>` +
             `<rect x="${fmt(-bw / 2)}" y="${fmt(-bh / 2)}" width="${bw}" height="${bh}" rx="10.5" fill="${active ? M.activePillBg : M.pillBg}" stroke="${active ? M.activePillBorder : col}" stroke-width="1.4"/>` +
@@ -1385,10 +1399,10 @@
           }
           if (!placed) continue;
           const [nx, ny] = placed;
-          const col = isRail ? '#6b3ce0' : '#c83e22';
+          const col = isRail ? '#5e3ec0' : '#b8331e';
           const bg = isSel ? col : (isRail ? '#f5f1ff' : '#fff3f0');
           const fg = isSel ? '#ffffff' : col;
-          noiseLabelLayer.push(`<g class="noise-tag" data-noise="${esc(nc.id)}" role="button" tabindex="0" transform="translate(${fmt(nx)} ${fmt(ny)})">` +
+          noiseLabelLayer.push(`<g class="noise-tag" data-noise="${esc(nc.id)}" role="button" tabindex="0" aria-label="${esc(nc.name)}" transform="translate(${fmt(nx)} ${fmt(ny)})">` +
             `<rect x="${fmt(-bw / 2)}" y="${fmt(-bh / 2)}" width="${bw}" height="${bh}" rx="${(bh / 2).toFixed(1)}" fill="${bg}" stroke="${col}" stroke-width="${isSel ? 1.4 : 1}"/>` +
             `<text class="no-stroke" x="0" y="${(nFs * 0.34).toFixed(1)}" text-anchor="middle" fill="${fg}" font-size="${nFs}" font-weight="700">${esc(nc.short)}</text></g>`);
         }
@@ -1520,7 +1534,7 @@
           const [mx, my] = pt(m.xy);
           const bw = textWidth(m.name, terFs) + 6;
           if (reserve(mx - bw / 2, my - terH / 2, bw, terH)) {
-            terrainLabels.push(`<text class="no-stroke" x="${fmt(mx)}" y="${fmt(my + terFs * 0.35)}" text-anchor="middle" fill="${M.mountainLabel}" font-size="${terFs}" font-weight="650" opacity="0.9">${esc(m.name)}</text>`);
+            terrainLabels.push(`<text x="${fmt(mx)}" y="${fmt(my + terFs * 0.35)}" text-anchor="middle" fill="${M.mountainLabel}" stroke="rgba(255,253,248,0.92)" stroke-width="3.2" stroke-linejoin="round" paint-order="stroke fill" font-size="${terFs}" font-weight="650" pointer-events="none">${esc(m.name)}</text>`);
           }
         }
         for (const wt of atlas.terrain.water) {
@@ -1528,12 +1542,12 @@
           const [wx, wy] = pt(wt.xy);
           const bw = textWidth(wt.name, terFs) + 6;
           if (reserve(wx - bw / 2, wy - terH / 2, bw, terH)) {
-            terrainLabels.push(`<text class="no-stroke" x="${fmt(wx)}" y="${fmt(wy + terFs * 0.35)}" text-anchor="middle" fill="${M.waterLabel}" font-size="${terFs}" font-weight="650" opacity="0.9">${esc(wt.name)}</text>`);
+            terrainLabels.push(`<text x="${fmt(wx)}" y="${fmt(wy + terFs * 0.35)}" text-anchor="middle" fill="${M.waterLabel}" stroke="rgba(255,253,248,0.88)" stroke-width="2.8" stroke-linejoin="round" paint-order="stroke fill" font-size="${terFs}" font-weight="650" pointer-events="none">${esc(wt.name)}</text>`);
           }
         }
       }
 
-      // 办公园区 / 商圈商场 / 交通枢纽地标（受图层参照物分类开关控制，放大时随片区字体同步清晰放大）
+      // 办公园区 / 商圈商场 / 交通枢纽地标（受图层参照物分类开关控制，统一暖白描边光晕确保任意深色底块 ≥7:1 可读性）
       const lmLayer = [];
       const maxTier = k >= 3.8 ? 3 : k >= 2.2 ? 2 : 1;
       const lmFs = +(9.8 * uiScale).toFixed(1);
@@ -1546,24 +1560,31 @@
         const [lx, ly] = pt(lm.xy);
         if (lx < 12 || lx > w - 12 || ly < 12 || ly > h - 12) continue;
         if (!active && destScreenPts.some(([dx, dy]) => Math.hypot(lx - dx, ly - dy) < 48 * pinScale)) continue;
-        const bw = Math.ceil(textWidth(lm.label, lmFs) + lmDia * 2 + 10), bh = Math.ceil(lmFs * 1.55);
+        const bw = Math.ceil(textWidth(lm.label, lmFs) + lmDia * 2 + 12), bh = Math.ceil(lmFs * 1.65);
         if (!active && !reserve(lx - lmDia - 2, ly - bh / 2, bw, bh)) continue;
         if (active) forceReserve(lx - lmDia - 2, ly - bh / 2, bw, bh);
-        lmLayer.push(`<g class="landmark-pin" data-landmark="${esc(lm.id)}" role="button" tabindex="0" transform="translate(${fmt(lx)} ${fmt(ly)})">` +
+        const lmTxtW = Math.ceil(textWidth(lm.label, lmFs) + 10);
+        const lmLabelMarkup = active
+          ? `<rect x="${(lmDia + 2).toFixed(1)}" y="${(-bh / 2).toFixed(1)}" width="${lmTxtW}" height="${bh}" rx="${(bh / 2).toFixed(1)}" fill="${M.destColor}" stroke="#ffffff" stroke-width="1.2"/>` +
+            `<text class="no-stroke" x="${(lmDia + 2 + lmTxtW / 2).toFixed(1)}" y="${(lmFs * 0.34).toFixed(1)}" text-anchor="middle" fill="${M.destInk}" font-size="${lmFs}" font-weight="750">${esc(lm.label)}</text>`
+          : `<text x="${(lmDia + 3).toFixed(1)}" y="${(lmFs * 0.34).toFixed(1)}" fill="#332b20" stroke="rgba(255,253,248,0.94)" stroke-width="3.4" stroke-linejoin="round" paint-order="stroke fill" font-size="${lmFs}" font-weight="650">${esc(lm.label)}</text>`;
+        lmLayer.push(`<g class="landmark-pin" data-landmark="${esc(lm.id)}" role="button" tabindex="0" aria-label="${esc(lm.name)}" transform="translate(${fmt(lx)} ${fmt(ly)})">` +
           `<path d="M0 ${(-lmDia).toFixed(1)}L${lmDia} 0L0 ${lmDia}L${(-lmDia).toFixed(1)} 0Z" fill="${active ? M.destColor : M.pillText}" stroke="#ffffff" stroke-width="1.2"/>` +
-          `<text class="no-stroke" x="${(lmDia + 3).toFixed(1)}" y="${(lmFs * 0.34).toFixed(1)}" fill="${active ? M.destColor : M.radialText}" font-size="${lmFs}" font-weight="${active ? 750 : 650}">${esc(lm.label)}</text></g>`);
+          `${lmLabelMarkup}</g>`);
       }
 
       const facLayer = [];
       if (L.facilities) {
-        const catCol = { mall: '#007aff', school: '#6e5ce6', park: M.walkColor, health: M.pillWarm, market: '#b87409', supermarket: '#14848c', pharmacy: '#c94c6b' };
+        const catCol = { mall: '#005ec4', school: '#5e3ec0', park: M.walkColor, health: M.pillWarm, market: '#9a500c', supermarket: '#0f6e75', pharmacy: '#b53456' };
+        const catLbl = { mall: '商场', school: '学校', park: '公园', health: '医疗', market: '菜市', supermarket: '超市', pharmacy: '药店' };
         for (const fac of atlas.facilities) {
           if (!fac.location?.gcj02) continue;
           if (state.facFilter && fac.category !== state.facFilter) continue;
           const [fx, fy] = pt(project(fac.location.gcj02));
           if (fx < -10 || fx > w + 10 || fy < -10 || fy > h + 10) continue;
-          const col = catCol[fac.category] || '#007aff';
-          facLayer.push(`<g data-fac="${esc(fac.id)}" role="button" tabindex="0" transform="translate(${fmt(fx)} ${fmt(fy)})"><circle r="8" fill="transparent"/><circle r="4.5" fill="${col}" stroke="#ffffff" stroke-width="1.5"/></g>`);
+          const col = catCol[fac.category] || '#005ec4';
+          const fAria = `${catLbl[fac.category] || '周边配套'} · ${fac.name}`;
+          facLayer.push(`<g data-fac="${esc(fac.id)}" role="button" tabindex="0" aria-label="${esc(fAria)}" transform="translate(${fmt(fx)} ${fmt(fy)})"><circle r="9" fill="transparent"/><circle r="4.5" fill="${col}" stroke="#ffffff" stroke-width="1.5"/></g>`);
         }
       }
 

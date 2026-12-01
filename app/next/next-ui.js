@@ -30,8 +30,8 @@
   };
 
   const STAR_SVG = filled => filled
-    ? `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="m8 1.6 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.4l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>`
-    : `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m8 1.9 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.1l-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>`;
+    ? `<svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="m8 1.6 1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.4l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>`
+    : `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m8 1.9 1.8 3.7 4 .6-2.9 2.8.7 4L8 11.1l-3.6 1.9.7-4-2.9-2.8 4-.6z"/></svg>`;
 
   function bootNext() {
     const $ = sel => document.querySelector(sel);
@@ -88,6 +88,8 @@
     let browseSort = 'hot';
     let pkRoomMetric = 'dims';
     let gapRoomPref = '';
+    let clTab = 'about';
+    let modalReturnFocus = null;
     let launcherLive = false;
     let liveTilesOn = false;
     let roomFormPlateId = '';
@@ -110,7 +112,7 @@
       ? `<span class="nx-del-confirm"><button type="button" class="nx-del-yes" data-confirm-delete-room="${esc(id)}">确认删除</button><button type="button" class="nx-link-quiet" data-cancel-delete-room>取消</button></span>`
       : `<button type="button" class="nx-link-quiet" style="color:var(--muted)" data-delete-room="${esc(id)}">删除</button>`;
 
-    const PK_COLORS = ['#1d7a46', '#007aff', '#c4820a', '#7c4dff', '#d14933', '#14848c'];
+    const PK_COLORS = ['#176c3d', '#005ec4', '#c96f00', '#8630d6', '#0e7490', '#be185d'];
     const HOT_PLATE_ORDER = [
       'p-pingzhou', 'p-xixiang', 'p-fanshen', 'p-lingzhi', 'p-baozhong', 'p-bihai', 'p-gushu',
       'p-liuxian', 'p-xilicenter', 'p-univtown', 'p-baishizhou', 'p-nantougucheng', 'p-taoyuan', 'p-nanyou', 'p-houhai', 'p-gaoxinyuan',
@@ -176,6 +178,7 @@
 
     // —— 沿地铁线探索 ——
     const lineColor = id => evIcons?.METRO_COLORS?.[id] || '#2c7ea8';
+    const lineInk = id => (typeof evIcons?.metroInk === 'function' ? evIcons.metroInk(id) : '#1d1d1f');
     const lineLabel = id => (/^\d+$/.test(id) ? `${id}号线` : (id === '2/8' ? '2/8号线' : id === '6支' ? '6号线支线' : `${id}号线`));
     const lineSeqCache = new Map();
     function lineSeq(lineId) {
@@ -199,7 +202,7 @@
       const chips = (atlas.metro || []).map(m => {
         const n = lineSeq(m.id).length;
         if (!n) return '';
-        return `<button type="button" class="nx-line-chip" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)}" title="${esc(lineLabel(m.id))} · 沿线 ${n} 个片区"><i></i>${esc(m.id)}</button>`;
+        return `<button type="button" class="nx-line-chip" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)};--lc-ink:${lineInk(m.id)}" title="${esc(lineLabel(m.id))} · 沿线 ${n} 个片区"><i></i>${esc(m.id)}</button>`;
       }).join('');
       if (compact) {
         return `<section class="nx-line-entry is-compact"><span class="nx-line-entry-lbl">沿线逛</span><div class="nx-line-chips is-scroll">${chips}</div></section>`;
@@ -240,7 +243,7 @@
       const hasWork = Boolean(evalResult.dest1);
       const seenCnt = seq.filter(x => state.seen.has(x.plate.id)).length;
       const switcher = (atlas.metro || []).filter(m => lineSeq(m.id).length).map(m =>
-        `<button type="button" class="nx-line-chip${m.id === lid ? ' is-on' : ''}" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)}" aria-pressed="${m.id === lid}"><i></i>${esc(m.id)}</button>`
+        `<button type="button" class="nx-line-chip${m.id === lid ? ' is-on' : ''}" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)};--lc-ink:${lineInk(m.id)}" aria-pressed="${m.id === lid}"><i></i>${esc(m.id)}</button>`
       ).join('');
       const rows = seq.map((x, idx) => {
         const row = evalResult.plateRowById.get(x.plate.id);
@@ -268,7 +271,7 @@
         </li>`;
       }).join('');
       $('#nx-top-view').innerHTML = `
-        <section class="nx-line-panel" style="--lc:${col}">
+        <section class="nx-line-panel" style="--lc:${col};--lc-ink:${lineInk(lid)}">
           <div class="nx-line-head">
             <span class="nx-line-badge">${esc(lid)}</span>
             <div class="nx-line-title">
@@ -551,43 +554,110 @@
           </div>
         </div>` : ''}
         <div class="nx-pop-foot">
-          <button type="button" class="nx-pop-ver-btn" data-open-changelog>
-            <span>当前版本 <strong>${esc(releaseData?.current || 'v2.1')}</strong>${atlas?.asOf ? ` · 数据 ${esc(atlas.asOf)}` : ''}</span>
-            <span>更新日志 ›</span>
+          <button type="button" class="nx-pop-ver-btn" data-open-changelog="about">
+            <span>关于本图 · <strong>${esc(releaseData?.current || 'v2.2')}</strong>${atlas?.asOf ? ` · 数据 ${esc(atlas.asOf)}` : ''}</span>
+            <span>说明与日志 ›</span>
           </button>
         </div>`;
     }
 
-    function openChangelogModal() {
+    function renderChangelogModalBody() {
       const modal = $('#nx-changelog-modal');
       if (!modal) return;
-      closePopovers();
+      const author = releaseData?.author || 'keemor01';
+      const curVer = releaseData?.current || 'v2.2';
+      const relDate = releaseData?.date || '';
       const envLabel = launcherLive
         ? '本机联网启动器'
         : (global.location?.protocol === 'file:' ? '离线单文件版' : '在线网页版');
+      const titleEl = $('#nx-cl-title');
+      if (titleEl) titleEl.textContent = clTab === 'about' ? '关于本图 · 租房地图 深圳' : '版本更新日志';
       const subEl = $('#nx-cl-sub');
       if (subEl) {
-        subEl.textContent = `当前 ${releaseData?.current || 'v2.1'}（${releaseData?.date || ''}） · ${envLabel}${atlas?.asOf ? ` · 数据核验 ${atlas.asOf}` : ''}`;
+        subEl.textContent = `${curVer}（${relDate}） · ${envLabel}${atlas?.asOf ? ` · 数据核验 ${atlas.asOf}` : ''}`;
       }
+      $$('[data-cl-tab]').forEach(btn => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.clTab === clTab));
+      });
       const bodyEl = $('#nx-cl-body');
-      if (bodyEl) {
-        const list = Array.isArray(releaseData?.releases) ? releaseData.releases : [];
-        bodyEl.innerHTML = list.map((rel, idx) => `
-          <article class="nx-cl-item">
-            <div class="nx-cl-item-head">
-              <span class="nx-cl-ver${idx === 0 ? ' is-cur' : ''}">${esc(rel.version)}</span>
-              <span class="nx-cl-title">${esc(rel.title)}</span>
-              <span class="nx-cl-date">${esc(rel.date)}</span>
+      if (!bodyEl) return;
+      if (clTab === 'about') {
+        const icoShield = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M8 1.8 13.2 4v3.8c0 3.2-2.2 5.4-5.2 6.4-3-1-5.2-3.2-5.2-6.4V4L8 1.8Z"/><path d="m5.8 8.2 1.5 1.5 3-3.2"/></svg>';
+        const icoScale = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 12.5h10M4.5 9.5v-3M8 9.5v-6M11.5 9.5v-4.5"/></svg>';
+        const icoLock = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3.2" y="7.2" width="9.6" height="6.8" rx="2"/><path d="M5.4 7.2V5.2a2.6 2.6 0 1 1 5.2 0v2"/></svg>';
+        bodyEl.innerHTML = `
+          <section class="nx-about-hero">
+            <p class="nx-about-tagline">在联系中介之前，先把这座城市看明白。</p>
+            <p class="nx-about-lead">一张单文件离线可跑的深圳居住片区探索地图——帮你从通勤、预算与体感出发，沿着地铁线发现陌生但顺路的住区，再自己去实地验证。</p>
+            <div class="nx-about-specs">
+              <div class="nx-about-spec"><span>AUTHOR</span><strong>${esc(author)}</strong></div>
+              <div class="nx-about-spec"><span>VERSION</span><strong>${esc(curVer)}</strong></div>
+              <div class="nx-about-spec"><span>UPDATED</span><strong>${esc(relDate)}</strong></div>
+              <div class="nx-about-spec"><span>DATA</span><strong>${esc(atlas?.asOf || relDate)}</strong></div>
             </div>
-            <ul class="nx-cl-list">${(rel.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
-          </article>
-        `).join('');
+          </section>
+          <ul class="nx-about-rules">
+            <li>
+              <span class="nx-about-rule-ico">${icoShield}</span>
+              <div class="nx-about-rule-txt">
+                <strong>零广告 · 零商业房源</strong>
+                <span>不卖房、不导流、不收中介返佣。本工具不含任何房源广告与单套挂牌链接，只提供中立的片区指南与客观参照。</span>
+              </div>
+            </li>
+            <li>
+              <span class="nx-about-rule-ico">${icoScale}</span>
+              <div class="nx-about-rule-txt">
+                <strong>只讲口径 · 不编数字</strong>
+                <span>严格区分政府街道参考价、走廊分形态参考带、区级均价与个人实测；缺失口径宁可留空，也不拿单套报价冒充片区行情。</span>
+              </div>
+            </li>
+            <li>
+              <span class="nx-about-rule-ico">${icoLock}</span>
+              <div class="nx-about-rule-txt">
+                <strong>本地优先 · 隐私归你</strong>
+                <span>单个 HTML 即可离线运行，零账号登录、零云端追踪；你的上班地、收藏与看房手记只保存在本机浏览器，随时可导出 JSON 带走。</span>
+              </div>
+            </li>
+          </ul>
+          <section class="nx-about-disclaimer">
+            <strong>使用边界与免责声明</strong>
+            <p>本工具仅作为租房前期的片区初筛、通勤估时与居住环境参照，所涉参考单价、涨跌趋势、人口密度与公开事件均来自公开统计及历史快照，不构成任何报价承诺、签约建议或实时房态保证。实际月租受楼龄、楼层、采光、装修与水电性质（民水民电 vs 商水商电）影响较大，请务必以实地看房、核验产权与合同条款为准。</p>
+          </section>
+          <p class="nx-about-colophon">Crafted for renters in Shenzhen · by ${esc(author)} · Zero trackers, zero ads.</p>
+        `;
+        return;
       }
+      const list = Array.isArray(releaseData?.releases) ? releaseData.releases : [];
+      bodyEl.innerHTML = list.map((rel, idx) => `
+        <article class="nx-cl-item">
+          <div class="nx-cl-item-head">
+            <span class="nx-cl-ver${idx === 0 ? ' is-cur' : ''}">${esc(rel.version)}</span>
+            <span class="nx-cl-title">${esc(rel.title)}</span>
+            <span class="nx-cl-date">${esc(rel.date)}</span>
+          </div>
+          <ul class="nx-cl-list">${(rel.highlights || []).map(h => `<li>${esc(h)}</li>`).join('')}</ul>
+        </article>
+      `).join('');
+    }
+    function openChangelogModal(tab = 'about') {
+      const modal = $('#nx-changelog-modal');
+      if (!modal) return;
+      modalReturnFocus = document.activeElement;
+      clTab = tab === 'log' ? 'log' : 'about';
+      closePopovers();
+      renderChangelogModalBody();
       modal.hidden = false;
+      const focusTarget = modal.querySelector('[data-close-changelog]') || modal.querySelector('button');
+      if (focusTarget && typeof focusTarget.focus === 'function') focusTarget.focus();
     }
     function closeChangelogModal() {
       const modal = $('#nx-changelog-modal');
-      if (modal) modal.hidden = true;
+      if (!modal || modal.hidden) return;
+      modal.hidden = true;
+      if (modalReturnFocus && typeof modalReturnFocus.focus === 'function') {
+        try { modalReturnFocus.focus(); } catch {}
+      }
+      modalReturnFocus = null;
     }
 
     function syncWeightsBox() {
@@ -1279,7 +1349,7 @@
       ctx.fillText(data.title, ix + 40, iy + 15);
 
       const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
-      ctx.fillStyle = '#857b6b';
+      ctx.fillStyle = '#5c5244';
       ctx.font = `500 12px ${FONT}`;
       ctx.textAlign = 'right';
       ctx.fillText(`租房地图 · 深圳  ${today}`, P + CW - 22, iy + 15);
@@ -1288,9 +1358,9 @@
       // 条件条胶囊
       const subY = iy + 42;
       roundRect(ix, subY, CW - 44, 30, 9);
-      ctx.fillStyle = 'rgba(29, 122, 70, 0.085)';
+      ctx.fillStyle = 'rgba(23, 108, 61, 0.09)';
       ctx.fill();
-      ctx.fillStyle = '#1d7a46';
+      ctx.fillStyle = '#176c3d';
       ctx.font = `600 12.5px ${FONT}`;
       ctx.fillText(fitText(data.subtitle, CW - 68), ix + 12, subY + 15.5);
 
@@ -1311,7 +1381,7 @@
       ctx.clip();
       ctx.fillStyle = '#f6f1e4';
       ctx.fillRect(tx, ty, tw, headH);
-      ctx.fillStyle = '#7a7060';
+      ctx.fillStyle = '#554c3f';
       ctx.font = `600 12px ${FONT}`;
       ctx.fillText('对比项', tx + 14, ty + headH / 2);
 
@@ -1343,7 +1413,7 @@
         ctx.lineTo(tx + tw, ry);
         ctx.stroke();
 
-        ctx.fillStyle = '#6f6556';
+        ctx.fillStyle = '#554c3f';
         ctx.font = `500 12px ${FONT}`;
         ctx.fillText(spec.label, tx + 14, ry + rowH / 2);
 
@@ -1360,10 +1430,10 @@
           const cx = tx + lblW + cIdx * colW + colW / 2;
           if (win) {
             roundRect(cx - colW * 0.36, ry + 7, colW * 0.72, rowH - 14, 7);
-            ctx.fillStyle = 'rgba(29, 122, 70, 0.11)';
+            ctx.fillStyle = 'rgba(23, 108, 61, 0.11)';
             ctx.fill();
           }
-          ctx.fillStyle = warn ? '#d14933' : (win ? '#1d7a46' : '#2e2a24');
+          ctx.fillStyle = warn ? '#b8331e' : (win ? '#176c3d' : '#2e2a24');
           ctx.font = `${win || warn ? '700' : '500'} 13px ${FONT}`;
           ctx.textAlign = 'center';
           ctx.fillText(fitText(txt, colW - 14), cx, ry + rowH / 2);
@@ -1383,9 +1453,9 @@
 
         // 徽章
         roundRect(tx + 12, cy + 12, 30, 20, 6);
-        ctx.fillStyle = idx === 0 ? '#c88a12' : '#1d7a46';
+        ctx.fillStyle = idx === 0 ? '#d99a1e' : '#176c3d';
         ctx.fill();
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = idx === 0 ? '#1d160b' : '#ffffff';
         ctx.font = `700 11.5px ${FONT}`;
         ctx.textAlign = 'center';
         ctx.fillText(`#${it.rank}`, tx + 27, cy + 22.5);
@@ -1400,7 +1470,7 @@
         ctx.fillText(fitText(it.summary, tw - 26), tx + 14, cy + 43);
 
         if (it.sub) {
-          ctx.fillStyle = '#7a7060';
+          ctx.fillStyle = '#554c3f';
           ctx.font = `500 11px ${FONT}`;
           ctx.fillText(fitText(it.sub, tw - 26), tx + 14, cy + 57);
         }
@@ -1408,7 +1478,7 @@
       });
 
       // 底部水印落款
-      ctx.fillStyle = '#8b806e';
+      ctx.fillStyle = '#5c5244';
       ctx.font = `500 11px ${FONT}`;
       ctx.textAlign = 'center';
       ctx.fillText('由「租房地图 · 深圳」纯本地离线生成 · 中立参考，不含中介推广', W / 2, H - P - 14);
@@ -1516,7 +1586,7 @@
         }).join('');
         const addBar = `<div class="nx-pk-quick-box">
           <div class="nx-pk-search-wrap">
-            <input type="text" class="nx-pk-search-inp" data-pk-plate-search autocomplete="off" placeholder="搜片区快记一套房（如 留仙洞 / 坪洲）">
+            <input type="text" class="nx-pk-search-inp" data-pk-plate-search autocomplete="off" aria-label="搜片区快速记一套房" placeholder="搜片区快记一套房（如 留仙洞 / 坪洲）">
             <div class="nx-pk-search-pop" data-pk-search-pop hidden></div>
           </div>
           <div class="nx-pk-quick-chips"><span class="nx-pk-quick-lbl">快记：</span>${quickChipsHtml}</div>
@@ -1726,7 +1796,7 @@
       const pkView = $('#nx-pk-view');
       pkView.innerHTML = `
         <div class="nx-pk-head">
-          <div class="nx-seg nx-seg-sm" role="tablist">
+          <div class="nx-seg nx-seg-sm" role="group" aria-label="收藏与看房视图">
             <button type="button" data-wl-tab="rooms" aria-pressed="${activeTab === 'rooms'}">已看房源 ${scoredRooms.length}</button>
             <button type="button" data-wl-tab="plates" aria-pressed="${activeTab === 'plates'}">待看片区 ${entries.length}</button>
           </div>
@@ -1780,7 +1850,7 @@
     }
 
     function buildDetailHtml() {
-      const backBtn = `<button type="button" class="nx-back-chevron" data-close-detail><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5 4.5 7 9 11.5"/></svg><span>返回</span></button>`;
+      const backBtn = `<button type="button" class="nx-back-chevron" data-close-detail><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 2.5 4.5 7 9 11.5"/></svg><span>返回</span></button>`;
 
       // 近景地铁站轻量详情卡片（左键/触屏直接操作，零右键门槛）
       if (selectedStation) {
@@ -1940,7 +2010,7 @@
       const kicker = [pl.district, pl.station ? pl.station + '站' : pl.streetName].filter(Boolean);
       const detailLinesHtml = pl.lines?.length
         ? `<div class="nx-detail-lines" aria-label="沿线探索">${pl.lines.map(ln =>
-            `<button type="button" class="nx-line-chip${state.lineFocus === ln ? ' is-on' : ''}" data-line-focus="${esc(ln)}" style="--lc:${lineColor(ln)}" title="沿${esc(lineLabel(ln))}探索其他片区"><i></i>${esc(ln)}</button>`
+            `<button type="button" class="nx-line-chip${state.lineFocus === ln ? ' is-on' : ''}" data-line-focus="${esc(ln)}" style="--lc:${lineColor(ln)};--lc-ink:${lineInk(ln)}" title="沿${esc(lineLabel(ln))}探索其他片区"><i></i>${esc(ln)}</button>`
           ).join('')}<span class="nx-detail-lines-hint">点线路，沿线逛逛</span></div>`
         : '';
 
@@ -2600,7 +2670,8 @@
 
       const sheet = $('#nx-mobile-sheet');
       if (mob && mobTab === 'map' && hasSel && detailHtml) {
-        sheet.innerHTML = `<div class="nx-sheet-handle" data-sheet-handle></div>${detailHtml}`;
+        const isTall = sheet.classList.contains('sheet-tall');
+        sheet.innerHTML = `<button type="button" class="nx-sheet-handle" data-sheet-handle aria-label="展开或收起详情抽屉" aria-expanded="${isTall}"></button>${detailHtml}`;
         if (roomFormPlateId && roomFormPlateId === state.selectedPlateId) sheet.classList.add('sheet-tall');
         sheet.hidden = false;
         bindRoomForm(sheet);
@@ -2799,7 +2870,7 @@
       if (viewKey === 'macro') {
         closePopovers();
         if (!state.macroOpen && map.camera.viewport().k > 1.8) microCamera = map.camera.snapshot();
-        map.camera.reset();
+        fitIntoSafeArea(map.world, false);
         store.patch({
           macroOpen: true, layout: 'geo', selectedDistrict: '',
           layers: { ...state.layers, trend: false, premium: false, density: false },
@@ -2942,8 +3013,23 @@
     }
 
     document.addEventListener('keydown', ev => {
+      const clModal = $('#nx-changelog-modal');
+      if (ev.key === 'Tab' && clModal && !clModal.hidden) {
+        const focusables = [...clModal.querySelectorAll('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')];
+        if (focusables.length) {
+          const first = focusables[0], last = focusables[focusables.length - 1];
+          if (ev.shiftKey && (document.activeElement === first || !clModal.contains(document.activeElement))) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && (document.activeElement === last || !clModal.contains(document.activeElement))) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
+        return;
+      }
       if (ev.key === 'Escape') {
-        if (!$('#nx-changelog-modal')?.hidden) { closeChangelogModal(); return; }
+        if (clModal && !clModal.hidden) { closeChangelogModal(); return; }
         const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
         if (anyPopOpen) { closePopovers(); return; }
         if (confirmDeleteRoomId) { confirmDeleteRoomId = ''; renderSheets(); return; }
@@ -2969,14 +3055,15 @@
         confirmDeleteRoomId = '';
         renderSheets();
       }
-      const el = ev.target.closest('[data-open-changelog],[data-close-changelog],[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
+      const el = ev.target.closest('[data-open-changelog],[data-close-changelog],[data-cl-tab],[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
-      if ('openChangelog' in d) { openChangelogModal(); return; }
+      if ('openChangelog' in d) { openChangelogModal(d.openChangelog || 'about'); return; }
       if ('closeChangelog' in d) { closeChangelogModal(); return; }
+      if (d.clTab) { clTab = d.clTab === 'log' ? 'log' : 'about'; renderChangelogModalBody(); return; }
       if (d.gapRoom) { gapRoomPref = d.gapRoom; renderSheets(); return; }
       if ('toggleLiveTiles' in d) {
         liveTilesOn = !liveTilesOn;
@@ -3113,7 +3200,8 @@
         if (isMobile()) $('#nx-mobile-sheet')?.classList.add('sheet-tall');
         requestAnimationFrame(() => {
           const rf = document.querySelector('[data-room-form]');
-          if (rf && typeof rf.scrollIntoView === 'function') rf.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          const reduceMotion = typeof global.matchMedia === 'function' && global.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          if (rf && typeof rf.scrollIntoView === 'function') rf.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'nearest' });
         });
       };
       if (d.openRoomForm) {
@@ -3312,9 +3400,13 @@
       applyDestination(targetWork);
     });
 
-    // 手机抽屉拖拽手势
+    // 手机抽屉拖拽手势（同时支持键盘 Enter/Space 点击手柄展开收起）
     const sheetEl = $('#nx-mobile-sheet');
     let sheetStartY = null, sheetMoved = false;
+    const syncHandleAria = () => {
+      const hBtn = sheetEl.querySelector('[data-sheet-handle]');
+      if (hBtn) hBtn.setAttribute('aria-expanded', String(sheetEl.classList.contains('sheet-tall')));
+    };
     sheetEl.addEventListener('pointerdown', ev => {
       if (!ev.target.closest('[data-sheet-handle]')) return;
       sheetStartY = ev.clientY; sheetMoved = false;
@@ -3326,12 +3418,21 @@
       if (dy > 55) {
         if (sheetEl.classList.contains('sheet-tall')) {
           sheetEl.classList.remove('sheet-tall');
+          syncHandleAria();
           setTimeout(() => renderMapNow(), 240);
         } else {
           clearSelection();
         }
       } else if (dy < -40 || !sheetMoved) {
         sheetEl.classList.toggle('sheet-tall');
+        syncHandleAria();
+        setTimeout(() => renderMapNow(), 240);
+      }
+    });
+    sheetEl.addEventListener('click', ev => {
+      if (ev.detail === 0 && ev.target.closest('[data-sheet-handle]')) {
+        sheetEl.classList.toggle('sheet-tall');
+        syncHandleAria();
         setTimeout(() => renderMapNow(), 240);
       }
     });
