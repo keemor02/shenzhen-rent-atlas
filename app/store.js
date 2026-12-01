@@ -87,7 +87,9 @@
       selectedAffId: '',
       selectedNoiseId: '',
       focusSection: '',
-      seen: new Set(),
+      lineFocus: '',            // 沿地铁线探索：当前聚焦的线路 ID（临时视图，不写入会话）
+      lineFocusPlates: [],      // 该线路沿线片区 ID（按站序）
+      seen: new Set(),          // 探索印记：点开看过的片区 ID（写入本机会话）
       status: '',
     };
 

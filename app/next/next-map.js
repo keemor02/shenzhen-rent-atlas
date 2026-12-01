@@ -17,6 +17,7 @@
     '1': '#28b865', '2/8': '#e68c42', '2': '#e68c42', '3': '#39a7e0', '4': '#e24c4b',
     '5': '#a66bd4', '6': '#34b3a0', '7': '#3e8ce0', '9': '#b88565', '10': '#eb6ca2',
     '11': '#c75b86', '12': '#bf98de', '13': '#f09a43', '14': '#e8c448', '16': '#5d8be0',
+    '6支': '#5fc4b4', '20': '#7fc2e3',
   };
 
   const BUFF_GLYPHS = {
@@ -143,8 +144,24 @@
     );
 
     const SCORE_CUTS = [60, 72, 82];
-    const UNIT_CUTS = [55, 75, 100];
+    // 租金 5 档按全城片区参考单价的五分位切分（而非拍脑袋的固定阈值），保证每种颜色都有足量片区、色块均衡
+    const UNIT_CUTS = (() => {
+      const vals = atlas.plates.map(p => p.unitPrice).filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+      if (vals.length < 10) return [55, 70, 85, 100];
+      const q = f => vals[Math.min(vals.length - 1, Math.floor(vals.length * f))];
+      const cuts = [q(0.2), q(0.4), q(0.6), q(0.8)].map(v => Math.round(v));
+      for (let i = 1; i < cuts.length; i++) if (cuts[i] <= cuts[i - 1]) cuts[i] = cuts[i - 1] + 1;
+      return cuts;
+    })();
     const COMMUTE_CUTS = [25, 40, 60];
+    // 价格数据粒度：sample=片区挂牌样本换算 · street=政府街道参考价（同街道多片区共用）· district=只有区级均价 · none=无数据
+    const priceGrade = pl => {
+      const b = String(pl?.unitBasis || '');
+      if (!pl?.unitPrice) return 'none';
+      if (b.includes('挂牌') || b.includes('行情')) return 'sample';
+      if (b.includes('街道')) return 'street';
+      return 'district';
+    };
     const YOY_CUTS = [-8, -1, 1, 8];
     const MOM_CUTS = [-3, -0.5, 0.5, 3];
     const DENSITY_CUTS = [8000, 15000, 22000];
@@ -556,7 +573,7 @@
       const shortName = k < 2.6 ? String(pl.name || '').split('·')[0] : pl.name;
       const label = shortName;
       const rkBadge2 = renderRankChip(5.5);
-      const prefix = saved ? '★ ' : '';
+      const prefix = saved ? '★ ' : (visited ? '✓ ' : '');
       const rawMetric = mObj.text;
       const metric = (isCompact && k < 2.0 && /^\d+分$/.test(rawMetric)) ? rawMetric.slice(0, -1) : rawMetric;
       const nameX2 = rkBadge2.w ? 5.5 + rkBadge2.w : 7;
@@ -622,7 +639,7 @@
       const stop = (color, text) => `<span class="nx-leg-item"><i class="nx-leg-sw" style="background:${color}"></i>${esc(text)}</span>`;
       if (state.macroOpen) {
         const m = MACRO_META[state.macroMetric] || MACRO_META.community;
-        const pal = state.macroMetric === 'density' ? M.densityColors : M.unitColors;
+        const pal = state.macroMetric === 'density' ? M.densityColors : [M.unitColors[0], M.unitColors[1], M.unitColors[3], M.unitColors[4]];
         return title(`${m.title}：`) + m.labels.map((l, i) => stop(pal[i], l)).join('');
       }
       const isRadial = Boolean(state.layers?.commute && state.layout === 'radial' && evalResult?.dest1);
@@ -634,15 +651,19 @@
         return title(state.peak ? '早高峰：' : '平时通勤：') + stop(M.commuteColors[0], '<25分') + stop(M.commuteColors[1], '25–39') + stop(M.commuteColors[2], '40–59') + stop(M.commuteColors[3], '≥60');
       }
       if (fm === 'rent') {
+        const C = UNIT_CUTS;
+        const estSw = `<span class="nx-leg-item nx-leg-est" title="该片区只有区级小区均价，精度低于街道参考价"><i class="nx-leg-sw is-est"></i>斜纹=区均估算</span>`;
         if (state.sqm > 0) {
           const sq = state.sqm;
+          const r = v => fmtShortMoney(Math.round(v * sq / 50) * 50);
           return title('估月租：') +
-            stop(M.unitColors[0], `<${fmtShortMoney(55 * sq)}`) +
-            stop(M.unitColors[1], `${fmtShortMoney(55 * sq)}–${fmtShortMoney(75 * sq)}`) +
-            stop(M.unitColors[2], `${fmtShortMoney(75 * sq)}–${fmtShortMoney(100 * sq)}`) +
-            stop(M.unitColors[3], `≥${fmtShortMoney(100 * sq)}`);
+            stop(M.unitColors[0], `<${r(C[0])}`) +
+            stop(M.unitColors[1], `${r(C[0])}+`) +
+            stop(M.unitColors[2], `${r(C[1])}+`) +
+            stop(M.unitColors[3], `${r(C[2])}+`) +
+            stop(M.unitColors[4], `≥${r(C[3])}`) + estSw;
         }
-        return title('单价：') + stop(M.unitColors[0], '<55/㎡') + stop(M.unitColors[1], '55–74') + stop(M.unitColors[2], '75–99') + stop(M.unitColors[3], '≥100');
+        return title('单价：') + stop(M.unitColors[0], `<${C[0]}/㎡`) + stop(M.unitColors[1], `${C[0]}+`) + stop(M.unitColors[2], `${C[1]}+`) + stop(M.unitColors[3], `${C[2]}+`) + stop(M.unitColors[4], `≥${C[3]}`) + estSw;
       }
       if (fm === 'trend') {
         const tags = state.trendKind === 'mom' ? ['<-3%', '-3~0', '平', '+0.5~3', '≥+3%'] : ['<-8%', '-8~-1', '平', '+1~8', '≥+8%'];
@@ -664,7 +685,7 @@
       lastGeoEval = null; lastGeoKey = '';
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
       const m = MACRO_META[state.macroMetric] || MACRO_META.community;
-      const pal = state.macroMetric === 'density' ? M.densityColors : M.unitColors;
+      const pal = state.macroMetric === 'density' ? M.densityColors : [M.unitColors[0], M.unitColors[1], M.unitColors[3], M.unitColors[4]];
       svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
       const parts = [
         `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
@@ -791,6 +812,9 @@
       const effFill = effectiveFill(state, evalResult);
       const metroAlpha = L.commute ? 1 : (k >= 2.2 ? 0.8 : 0.45);
       const showPremiumOverlays = state.housingTrack !== 'affordable' && (L.premium || effFill === 'premium');
+      // 沿地铁线探索：聚焦线路时，非沿线片区淡出，线路本身用官方线路色加粗描出
+      const lineFocus = state.housingTrack !== 'affordable' ? (state.lineFocus || '') : '';
+      const lineSet = lineFocus ? new Set(state.lineFocusPlates?.length ? state.lineFocusPlates : atlas.plates.filter(p => (p.lines || []).includes(lineFocus)).map(p => p.id)) : null;
 
       // 噪声带严格尊重图层开关：仅当用户主动打开「高架噪声带」或点击单条噪声芯片查看详情时渲染，选中片区绝不偷偷开关
       let activeNoiseList = [];
@@ -807,7 +831,7 @@
         M.bg, effFill, state.housingTrack, state.affFilter, state.trendKind,
         state.sqm, state.budget, state.profile, focusedPlateId, state.selectedLandmarkId,
         mf.terrain !== false, L.commute, showPremiumOverlays, metroAlpha, (state.usedHubs || []).join(','),
-        activeNoiseKey, state.selectedNoiseId || '',
+        activeNoiseKey, state.selectedNoiseId || '', lineFocus,
       ].join('|');
       const existingGeo = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
       const existingOv = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
@@ -822,6 +846,8 @@
           `<defs>` +
             `<marker id="nx-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#a66b08"/></marker>` +
             `<pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(0.5)"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern>` +
+            `<pattern id="nx-est" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45) scale(${(0.9 / k).toFixed(4)})"><rect width="1.6" height="5" fill="${M.estHatch}"/></pattern>` +
+            `<pattern id="nx-mtn" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="scale(${(1 / k).toFixed(4)})"><circle cx="1.5" cy="1.5" r="0.85" fill="${M.mountainHatch}"/><circle cx="4.5" cy="4.5" r="0.85" fill="${M.mountainHatch}"/></pattern>` +
             clipsMarkup +
           `</defs>`,
           `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
@@ -840,15 +866,33 @@
           } else unclipped.push(row);
         }
 
+        const showEst = effFill === 'rent' || effFill === 'score';
+        const traceParts = [];
         const drawPlatePath = row => {
           const pl = row.plate;
           const inAuraWalk = aura?.walk15.has(pl.id);
           const inAura30 = aura?.rail30.has(pl.id);
-          const dimmed = Boolean(focusedPlateId) || (aura && !inAura30 && !inAuraWalk);
+          const offLine = Boolean(lineSet) && !lineSet.has(pl.id);
+          const dimmed = Boolean(focusedPlateId) || (aura && !inAura30 && !inAuraWalk) || offLine;
           const fill = plateFill(row, state, M, evalResult) || 'url(#nx-hatch)';
           const strokeCol = inAuraWalk ? M.destColor : inAura30 ? M.selectedStroke : M.plateStroke;
           const strokeW = inAuraWalk ? 2.2 : inAura30 ? 1.5 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92);
-          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${dimmed ? '0.46' : '0.96'}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}" vector-effect="non-scaling-stroke"/>`;
+          const est = showEst && row.eligible && priceGrade(pl) === 'district'
+            ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none"${offLine ? ' opacity="0.4"' : ''}/>`
+            : '';
+          // 探索印记：点开过=墨色虚线足迹 · 收藏=金色描边 · 实地看过房=森绿双线（像在纸地图上做的记号）
+          let trace = '';
+          if (state.housingTrack !== 'affordable') {
+            if (row.mastery?.visited) {
+              trace = `<path class="trace-visited" d="${pl.p}" fill="none" stroke="#1d7a46" stroke-width="2.6" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+            } else if (row.mastery?.saved) {
+              trace = `<path class="trace-saved" d="${pl.p}" fill="none" stroke="#d99a1e" stroke-width="2.4" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+            } else if (state.seen?.has?.(pl.id)) {
+              trace = `<path class="trace-seen" d="${pl.p}" fill="none" stroke="#2b2118" stroke-opacity="0.62" stroke-width="1.5" stroke-dasharray="1.2 2.6" stroke-linecap="round" vector-effect="non-scaling-stroke" pointer-events="none"/>`;
+            }
+          }
+          if (trace) traceParts.push(pl.clipId ? `<g clip-path="url(#${esc(pl.clipId)})">${trace}</g>` : trace);
+          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${offLine ? '0.32' : dimmed ? '0.46' : '0.96'}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}" vector-effect="non-scaling-stroke"/>` + est;
         };
 
         for (const row of unclipped) parts.push(drawPlatePath(row));
@@ -860,19 +904,30 @@
 
         if (mf.terrain !== false) {
           for (const m of atlas.terrain.mountains) {
-            parts.push(`<path class="terrain-mtn" d="${m.p}" fill="${M.mountainFill}" fill-opacity="0.86" stroke="${M.mountainStroke}" stroke-width="0.95" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
+            parts.push(`<path class="terrain-mtn" d="${m.p}" fill="url(#nx-mtn)" stroke="${M.mountainStroke}" stroke-width="0.9" stroke-dasharray="3 2.4" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
           }
           for (const wt of atlas.terrain.water) {
-            parts.push(`<path class="terrain-water" d="${wt.p}" fill="${M.waterFill}" fill-opacity="0.88" stroke="${M.waterStroke}" stroke-width="0.95" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
+            parts.push(`<path class="terrain-water" d="${wt.p}" fill="${M.waterFill}" fill-opacity="0.94" stroke="${M.waterStroke}" stroke-width="0.85" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
           }
           if (atlas.terrain.airport) {
             parts.push(`<path d="${atlas.terrain.airport.p}" fill="${M.airportFill}" fill-opacity="0.82" stroke="${M.airportStroke}" stroke-dasharray="3 2" stroke-width="0.9" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
           }
         }
+        if (traceParts.length) parts.push(`<g class="plate-traces">${traceParts.join('')}</g>`);
 
         parts.push(`<g class="metro-skeleton" fill="none" stroke="${M.metroStroke}" opacity="${metroAlpha}" stroke-width="${L.commute ? 1.15 : 0.85}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">`);
         for (const line of atlas.metroLines) parts.push(`<path d="${line.p}" vector-effect="non-scaling-stroke"/>`);
         parts.push('</g>');
+
+        if (lineFocus) {
+          const fl = atlas.metroLines.find(l => l.id === lineFocus);
+          const lcol = METRO_COLORS[lineFocus] || METRO_COLORS[String(lineFocus).replace(/支$/, '')] || '#2c7ea8';
+          if (fl) {
+            parts.push(`<g class="line-focus" fill="none" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">` +
+              `<path d="${fl.p}" stroke="#fffdf6" stroke-width="7.5" vector-effect="non-scaling-stroke"/>` +
+              `<path d="${fl.p}" stroke="${lcol}" stroke-width="4" vector-effect="non-scaling-stroke"/></g>`);
+          }
+        }
 
         // 纯矢量双层选中轮廓（彻底淘汰全屏 CPU 滤镜 feMorphology，选中片区拖动依然 60fps！）
         if (focusedRow) {
@@ -1099,7 +1154,7 @@
       const bannerLayer = [];
       const visPlates = affOnly
         ? []
-        : evalResult.plateRows.filter(r => inView(r.plate.bounds));
+        : evalResult.plateRows.filter(r => inView(r.plate.bounds) && (!lineSet || lineSet.has(r.plate.id) || r.plate.id === focusedPlateId));
 
       visPlates.sort((a, b) =>
         Number(b.plate.id === focusedPlateId) - Number(a.plate.id === focusedPlateId) ||
@@ -1400,13 +1455,30 @@
         }
       }
 
-      ovParts.push(...influenceLinesLayer, ...terrainLabels, ...stationLayer, ...lmLayer, ...facLayer, ...riskUnderLayer, ...noiseLabelLayer, ...bannerLayer, ...affLayer, ...riskLayer, ...influenceLayer, ...selectedStationLayer, ...destLayer);
+      const lineStationLayer = [];
+      if (lineFocus) {
+        const ml = (atlas.metro || []).find(m => m.id === lineFocus);
+        const lcol = METRO_COLORS[lineFocus] || '#2c7ea8';
+        const stXY = new Map((atlas.stations || []).map(s => [s[0], [s[1], s[2]]]));
+        for (const stName of ml?.s || []) {
+          const xy = stXY.get(stName);
+          if (!xy) continue;
+          const [sx, sy] = pt(xy);
+          if (sx < -6 || sx > w + 6 || sy < -6 || sy > h + 6) continue;
+          lineStationLayer.push(`<circle cx="${fmt(sx)}" cy="${fmt(sy)}" r="3.4" fill="#ffffff" stroke="${lcol}" stroke-width="2" pointer-events="none"/>`);
+        }
+      }
+
+      ovParts.push(...influenceLinesLayer, ...terrainLabels, ...lineStationLayer, ...stationLayer, ...lmLayer, ...facLayer, ...riskUnderLayer, ...noiseLabelLayer, ...bannerLayer, ...affLayer, ...riskLayer, ...influenceLayer, ...selectedStationLayer, ...destLayer);
       if (reuseGeo) {
         existingGeo.dataset.zoomTier = String(tierForZoom(k));
         existingGeo.dataset.baseK = String(k);
         existingGeo.dataset.baseTx = String(tx);
         existingGeo.dataset.baseTy = String(ty);
         existingGeo.setAttribute('transform', `matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})`);
+        // 底纹按屏幕像素保持恒定疏密（复用底图时同步刷新纹理缩放，避免放大后斜纹变粗）
+        svg.querySelector('#nx-est')?.setAttribute('patternTransform', `rotate(45) scale(${(0.9 / k).toFixed(4)})`);
+        svg.querySelector('#nx-mtn')?.setAttribute('patternTransform', `scale(${(1 / k).toFixed(4)})`);
         existingOv.removeAttribute('transform');
         existingOv.innerHTML = ovParts.join('');
       } else {
@@ -1426,7 +1498,7 @@
       return legendMarkup(state, evalResult, M);
     }
 
-    return { render, camera, project, world, effectiveFill };
+    return { render, camera, project, world, effectiveFill, priceGrade, UNIT_CUTS };
   }
 
   global.createNextMap = createNextMap;

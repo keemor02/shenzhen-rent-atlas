@@ -68,7 +68,8 @@
           </div>
         </div>
 
-        <!-- 我的上班地固定锚点区（未设时呈清晰引导+折行园区胶囊；已设时常驻醒目锚点条） -->
+        <!-- 首屏主角：「你在哪上班？」（未设上班地时为大号引导卡；已设后收成一行锚点条 + 片区搜索） -->
+        <section id="nx-hero" class="nx-hero is-onboarding" aria-label="上班地与搜索">
         <div id="nx-work-anchor" class="nx-work-anchor">
           <div id="nx-work-empty" class="nx-work-empty">
             <div class="nx-work-empty-head">
@@ -76,9 +77,10 @@
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14s4.5-4.1 4.5-7.6a4.5 4.5 0 1 0-9 0C3.5 9.9 8 14 8 14Z"/><circle cx="8" cy="6.4" r="1.5"/></svg>
                 我的上班地
               </span>
-              <span class="nx-work-hint">选定后解锁推荐与早高峰通勤</span>
+              <span class="nx-work-hint">第一步</span>
             </div>
-            <div id="nx-quick-dests" class="nx-quick-dests"></div>
+            <h2 class="nx-hero-title">你在哪上班？</h2>
+            <p class="nx-hero-sub">选好后按早高峰算通勤，地图会亮出租金合适、住着舒服的片区</p>
           </div>
           <div id="nx-work-pinned" class="nx-work-pinned" hidden>
             <div class="nx-work-pinned-main">
@@ -102,6 +104,12 @@
           </div>
           <div id="nx-omni-pop" class="nx-omni-pop" hidden></div>
         </div>
+
+        <div id="nx-work-quick" class="nx-work-quick">
+          <span class="nx-work-quick-lbl">或直接选常见园区</span>
+          <div id="nx-quick-dests" class="nx-quick-dests"></div>
+        </div>
+        </section>
 
         <!-- 通勤与居住条件快捷入口（点击展开调参面板） -->
         <div id="nx-cond-bar" class="nx-cond-bar">
@@ -220,6 +228,7 @@
 
     <!-- 地图右上角悬浮图层入口（Apple Maps 极简布局） -->
     <div class="nx-map-top-right">
+      <button type="button" id="nx-explore-hud" class="nx-glass-pill nx-explore-hud" data-explore-hud title="你的探索进度：点开过 / 收藏 / 实地看过的片区" hidden></button>
       <div class="nx-pop-anchor">
         <button type="button" id="nx-more-btn" class="nx-glass-pill" aria-expanded="false">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 14 5.5 8 8.8 2 5.5z"/><path d="m2 8.6 6 3.3 6-3.3"/><path d="m2 11.4 6 3.3 6-3.3"/></svg>

@@ -47,12 +47,16 @@
       selectedStroke: '#1d1d1f',
       selectedGlow: '#f2b838',
       selectedTint: 'rgba(255, 232, 166, 0.30)',
+      // 地形退为“底纹参照”：山体只画绿色细点阵 + 虚线轮廓（与“区均估算”的白色斜纹区分），不抢数据色；水库用低饱和浅灰蓝
       mountainFill: '#64995c',
-      mountainStroke: '#436d3c',
+      mountainHatch: 'rgba(46, 94, 40, 0.55)',
+      mountainStroke: 'rgba(67, 109, 60, 0.62)',
       mountainLabel: '#2c4c26',
-      waterFill: '#6cb8cf',
-      waterStroke: '#428aa1',
-      waterLabel: '#1f5a6d',
+      waterFill: '#c4dadb',
+      waterStroke: '#93b6ba',
+      waterLabel: '#3f6a72',
+      // 区均估算斜纹（数据诚实度：只有区级均价的片区罩一层白色细斜纹）
+      estHatch: 'rgba(255, 252, 244, 0.78)',
       airportFill: '#d3c5a6',
       airportStroke: '#8d7a58',
       metroStroke: 'rgba(70, 55, 38, 0.25)',
@@ -64,9 +68,13 @@
       routeGlow: '#fcfaf4',
       routeColor: '#007aff',
       walkColor: '#2e8a4e',
-      scoreColors: ['#d9785f', '#e3b457', '#a8c973', '#6ab06e'],
-      unitColors: ['#6ab06e', '#a8c973', '#e3b457', '#d9785f'],
-      commuteColors: ['#6ab06e', '#a8c973', '#e3b457', '#d9785f'],
+      // 单一色系顺序色阶：颜色越深 = 数值越“重”，三种主视角各占一个色相，切换时不会互相混淆
+      // 推荐分：浅麦 → 森绿（越绿越推荐）
+      scoreColors: ['#ece4bd', '#c4d796', '#86b872', '#3e8a54'],
+      // 租金：浅麦 → 赭石 → 酒红（越深越贵；5 档按全城分位数均衡切分）
+      unitColors: ['#f3d998', '#e8b675', '#d98c57', '#bb6140', '#8a3a31'],
+      // 通勤：靛蓝（近）→ 灰白（远），远处自然“淡出”
+      commuteColors: ['#45579a', '#7a8bc5', '#b4bddf', '#e3e1dc'],
       trendColors: ['#5da4c4', '#9ac5d4', '#dfd3b6', '#e6a86e', '#d66d54'],
       densityColors: ['#7ec28b', '#73b7c4', '#e3b457', '#d9785f'],
       radarColors: {
@@ -88,7 +96,7 @@
       pillBg: 'rgba(255, 255, 252, 0.94)',
       pillBorder: 'rgba(54, 44, 31, 0.24)',
       pillText: '#1d1d1f',
-      pillSub: '#0d7588',
+      pillSub: '#6a5232',
       pillGood: '#1d7a46',
       pillWarm: '#c43e29',
       activePillBg: '#1d1d1f',

@@ -60,7 +60,11 @@ test('Hyrule map + Apple UI renders clean onboarding, layer overlays, temporary 
   const emptyLegend = map.render({ state: store.state, evalResult: emptyEval, store, theme, leftInset: 370 });
   assert.doesNotMatch(fakeSvg.innerHTML, /#1\s+大运/, 'Empty workplace map must never crown remote suburb 大运 as #1');
   assert.match(emptyLegend, /单价：/, 'Empty unit-price legend should include explicit subject prefix');
-  assert.match(emptyLegend, /&lt;55\/㎡/, 'Empty workplace legend should show unit rent scale');
+  assert.match(emptyLegend, /&lt;\d+\/㎡/, 'Empty workplace legend should show unit rent scale');
+  assert.equal((emptyLegend.match(/class="nx-leg-sw" style/g) || []).length, 5, 'Rent legend should use 5 quantile-balanced sequential steps');
+  assert.deepEqual([...map.UNIT_CUTS].sort((a, b) => a - b), [...map.UNIT_CUTS], 'Quantile rent cuts must be strictly ascending');
+  assert.match(emptyLegend, /区均估算/, 'Rent legend should explain the district-average hatch');
+  assert.match(fakeSvg.innerHTML, /url\(#nx-est\)/, 'District-average-only plates should carry the honesty hatch overlay');
 
   // 0b. Consumer renter-language default (38㎡ 1B1L monthly estimate) shows monthly estimate legend & pills
   store.state.sqm = 38;
@@ -90,6 +94,27 @@ test('Hyrule map + Apple UI renders clean onboarding, layer overlays, temporary 
   map.render({ state: store.state, evalResult, store, theme, leftInset: 370 });
   assert.match(fakeSvg.innerHTML, /<rect width="100%" height="100%" fill="#ebe0c5" pointer-events="none"\/>/, 'Macro background rect must have pointer-events="none"');
   store.state.macroOpen = false;
+
+  // 1b. Exploration traces + line-focus exploration (transient, not persisted)
+  const firstId = atlas.plates[0].id;
+  store.state.seen.add(firstId);
+  const line13 = atlas.plates.filter(p => (p.lines || []).includes('13')).map(p => p.id);
+  assert.ok(line13.length >= 5, 'Line 13 should cross several plates');
+  store.state.lineFocus = '13';
+  store.state.lineFocusPlates = line13;
+  const lineEval = engine.evaluateAll(store.state, store);
+  // 西丽/南山沿线在默认镜头下位于侧栏背后，这里用无侧栏视口验证沿线标注
+  map.render({ state: store.state, evalResult: lineEval, store, theme, leftInset: 0 });
+  assert.match(fakeSvg.innerHTML, /class="line-focus"/, 'Focused metro line should be drawn in its line colour');
+  assert.match(fakeSvg.innerHTML, /fill-opacity="0\.32"/, 'Plates off the focused line should fade back');
+  assert.match(fakeSvg.innerHTML, /class="trace-seen"/, 'Opened plates should leave a dotted footprint trace');
+  const pillIds = [...fakeSvg.innerHTML.matchAll(/class="nx-pill[^"]*" data-plate="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(pillIds.length > 0 && pillIds.every(id => line13.includes(id)), `Line focus should only label plates along the line (off-line: ${pillIds.filter(id => !line13.includes(id)).join(',')})`);
+  store.state.lineFocus = '';
+  store.state.lineFocusPlates = [];
+  store.saveSession();
+  assert.doesNotMatch(JSON.stringify(JSON.parse(ctx.localStorage.getItem('shenzhen-rent-atlas.v3.session'))), /lineFocus/, 'Line focus is a transient view and must not be persisted');
+  assert.ok(JSON.parse(ctx.localStorage.getItem('shenzhen-rent-atlas.v3.session')).seen.includes(firstId), 'Explored plates persist locally');
 
   // 2. Enabling trend overlay in 图层 embeds YoY % into rent view pills without losing rent fill
   store.toggleLayer('trend');

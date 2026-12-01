@@ -140,6 +140,135 @@
     const isCurDest = (...names) => !!evalResult?.dest1 && names.some(n => n && (evalResult.dest1.name === n || shortDest(evalResult.dest1.name) === shortDest(n)));
     const fmtPriceMain = row => (row?.estMonthly ? `约${money(row.estMonthly)}/月` : `${row.plate.unitPrice}元/㎡`);
     const fmtPlateHintPrice = pl => (state.sqm > 0 && pl.unitPrice ? `约${money(pl.unitPrice * state.sqm)}/月` : `${pl.unitPrice}元/㎡`);
+
+    // —— 数据诚实度：价格粒度标签（街道参考价为默认不打标；区均估算 / 片区样本显式标注） ——
+    const gradeOf = pl => (typeof map.priceGrade === 'function' ? map.priceGrade(pl) : 'street');
+    const GRADE_META = {
+      sample: { tag: '样本', cls: 'is-sample', tip: '由本片区挂牌/行情样本换算', long: '片区挂牌样本换算' },
+      street: { tag: '', cls: 'is-street', tip: '政府街道参考价，同街道多片区共用', long: '街道参考价（同街道共用）' },
+      district: { tag: '区均', cls: 'is-district', tip: '只有区级小区均价，未细到街道，精度较低', long: '区级均价估算（精度较低）' },
+      none: { tag: '暂无', cls: 'is-none', tip: '暂无同口径价格', long: '暂无同口径价格' },
+    };
+    const gradeTag = pl => {
+      const g = GRADE_META[gradeOf(pl)];
+      return g && g.tag ? `<i class="nx-grade-tag ${g.cls}" title="${esc(g.tip)}">${g.tag}</i>` : '';
+    };
+    const seenMark = id => (!store.isSaved(id) && state.seen.has(id)) ? `<i class="nx-seen-tag" title="你点开看过这个片区">看过</i>` : '';
+    const streetPriceCount = new Map();
+    for (const p of atlas.plates) {
+      const key = `${p.streetId}|${p.unitPrice}`;
+      streetPriceCount.set(key, (streetPriceCount.get(key) || 0) + 1);
+    }
+    const sameStreetCount = pl => streetPriceCount.get(`${pl.streetId}|${pl.unitPrice}`) || 1;
+
+    // —— 沿地铁线探索 ——
+    const lineColor = id => evIcons?.METRO_COLORS?.[id] || '#2c7ea8';
+    const lineLabel = id => (/^\d+$/.test(id) ? `${id}号线` : (id === '2/8' ? '2/8号线' : id === '6支' ? '6号线支线' : `${id}号线`));
+    const lineSeqCache = new Map();
+    function lineSeq(lineId) {
+      if (lineSeqCache.has(lineId)) return lineSeqCache.get(lineId);
+      const ml = (atlas.metro || []).find(m => m.id === lineId);
+      const seq = [];
+      const byPlate = new Map();
+      for (const st of ml?.s || []) {
+        const pl = nearestPlateForStation(st);
+        if (!pl) continue;
+        if (byPlate.has(pl.id)) { byPlate.get(pl.id).stations.push(st); continue; }
+        const item = { plate: pl, stations: [st] };
+        byPlate.set(pl.id, item);
+        seq.push(item);
+      }
+      lineSeqCache.set(lineId, seq);
+      return seq;
+    }
+    function lineExploreEntryHtml(compact = false) {
+      if (state.housingTrack === 'affordable') return '';
+      const chips = (atlas.metro || []).map(m => {
+        const n = lineSeq(m.id).length;
+        if (!n) return '';
+        return `<button type="button" class="nx-line-chip" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)}" title="${esc(lineLabel(m.id))} · 沿线 ${n} 个片区"><i></i>${esc(m.id)}</button>`;
+      }).join('');
+      if (compact) {
+        return `<section class="nx-line-entry is-compact"><span class="nx-line-entry-lbl">沿线逛</span><div class="nx-line-chips is-scroll">${chips}</div></section>`;
+      }
+      return `<section class="nx-line-entry">
+        <div class="nx-line-entry-head"><span>沿地铁线探索</span><small>挑一条线，从头逛到尾，发现没听过的住区</small></div>
+        <div class="nx-line-chips">${chips}</div>
+      </section>`;
+    }
+    function enterLineFocus(lineId) {
+      const seq = lineSeq(lineId);
+      if (!seq.length) return;
+      if (hasAnySelection()) {
+        hideHover(); selectedStation = '';
+        Object.assign(state, { selectedPlateId: '', selectedPlaceId: '', selectedLandmarkId: '', selectedDistrict: '', selectedRiskId: '', selectedFacilityId: '', selectedAffId: '', selectedNoiseId: '' });
+      }
+      sideTab = 'top';
+      if (isMobile()) mobTab = 'top';
+      if (!isMobile() && sideCollapsed) sideCollapsed = false;
+      const ids = seq.map(x => x.plate.id);
+      const boxes = seq.map(x => x.plate.bounds).filter(Boolean);
+      if (boxes.length && !isMobile()) {
+        const [x0, y0, x1, y1] = global.atlasExtent(boxes);
+        const pad = Math.max(10, Math.max(x1 - x0, y1 - y0) * 0.08);
+        fitIntoSafeArea([x0 - pad, y0 - pad, x1 + pad, y1 + pad], false);
+      }
+      const body = $('#nx-sheet-body');
+      if (body) body.scrollTop = 0;
+      store.patch({ lineFocus: lineId, lineFocusPlates: ids, macroOpen: false, layout: 'geo', status: '' });
+    }
+    function exitLineFocus() {
+      store.patch({ lineFocus: '', lineFocusPlates: [], status: '' });
+    }
+    function renderLinePanel() {
+      const lid = state.lineFocus;
+      const seq = lineSeq(lid);
+      const col = lineColor(lid);
+      const hasWork = Boolean(evalResult.dest1);
+      const seenCnt = seq.filter(x => state.seen.has(x.plate.id)).length;
+      const switcher = (atlas.metro || []).filter(m => lineSeq(m.id).length).map(m =>
+        `<button type="button" class="nx-line-chip${m.id === lid ? ' is-on' : ''}" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)}" aria-pressed="${m.id === lid}"><i></i>${esc(m.id)}</button>`
+      ).join('');
+      const rows = seq.map((x, idx) => {
+        const row = evalResult.plateRowById.get(x.plate.id);
+        const pl = x.plate;
+        const saved = store.isSaved(pl.id);
+        const seen = state.seen.has(pl.id);
+        const visited = row?.mastery?.visited;
+        const price = row ? fmtPriceMain(row) : fmtPlateHintPrice(pl);
+        const right = [
+          `<span class="nx-pr-price">${esc(price)}${gradeTag(pl)}</span>`,
+          hasWork && row?.route ? `<span class="nx-ls-comm">${row.route.minutes}分</span>` : '',
+        ].join('');
+        const mark = visited ? '<b class="nx-ls-mark is-visited" title="实地看过房">✓</b>'
+          : saved ? '<b class="nx-ls-mark is-saved" title="已收藏">★</b>'
+          : seen ? '<b class="nx-ls-mark is-seen" title="点开看过"></b>'
+          : '<b class="nx-ls-mark" title="还没探索"></b>';
+        const isSel = state.selectedPlateId === pl.id;
+        return `<li class="nx-ls-row${isSel ? ' is-sel' : ''}${seen || saved || visited ? ' is-explored' : ''}${idx === 0 ? ' is-first' : ''}${idx === seq.length - 1 ? ' is-last' : ''}" data-pick-plate="${esc(pl.id)}" role="button" tabindex="0">
+          ${mark}
+          <div class="nx-ls-main">
+            <div class="nx-ls-name">${esc(pl.name)}<small>${esc(pl.district.replace(/区$/, ''))}</small></div>
+            <div class="nx-ls-st">${esc(x.stations.slice(0, 3).join(' · '))}${x.stations.length > 3 ? ` 等${x.stations.length}站` : ''}</div>
+          </div>
+          <div class="nx-ls-right">${right}</div>
+        </li>`;
+      }).join('');
+      $('#nx-top-view').innerHTML = `
+        <section class="nx-line-panel" style="--lc:${col}">
+          <div class="nx-line-head">
+            <span class="nx-line-badge">${esc(lid)}</span>
+            <div class="nx-line-title">
+              <strong>沿${esc(lineLabel(lid))}探索</strong>
+              <small>沿线 ${seq.length} 个片区 · 已探索 ${seenCnt}${hasWork ? '' : ' · 设上班地可看每站通勤'}</small>
+            </div>
+            ${isMobile() ? `<button type="button" class="nx-link-quiet" data-mob-tab="map">看地图</button>` : ''}
+            <button type="button" class="nx-icon-btn nx-line-close" data-line-close aria-label="退出沿线探索">×</button>
+          </div>
+          <div class="nx-line-chips is-switcher">${switcher}</div>
+          <ol class="nx-ls-list">${rows}</ol>
+        </section>`;
+    }
     const premiumText = pr => {
       if (!pr || pr.status !== 'premium') return '';
       return pr.kind === 'peer'
@@ -223,9 +352,10 @@
       const inp = $('#nx-omni-input');
       const box = $('#nx-search-box');
       if (inp) {
+        const mob = isMobile();
         inp.placeholder = isWorkMode
-          ? (hasWork ? '搜新上班地：公司、园区或地铁站' : '搜公司、园区或地铁站（设为上班地）')
-          : '搜居住片区看详情（或输入地点换上班地）';
+          ? (hasWork ? (mob ? '搜新上班地' : '搜新上班地：公司、园区或地铁站') : (mob ? '你在哪上班？搜公司/园区' : '搜公司、园区或地铁站（设为上班地）'))
+          : (mob ? '搜片区 / 换上班地' : '搜居住片区看详情（或输入地点换上班地）');
       }
       if (box) box.classList.toggle('is-work-mode', isWorkMode);
     }
@@ -375,10 +505,15 @@
 
     function syncControls() {
       const hasWork = Boolean(evalResult.dest1);
-      $('#nx-work-empty').hidden = hasWork;
+      // 大号「你在哪上班？」只在真正的首屏出现；沿线探索或查看片区详情时收成一个搜索框，把空间让给内容
+      const heroCompact = !hasWork && (Boolean(state.lineFocus) || hasAnySelection());
+      $('#nx-work-empty').hidden = hasWork || heroCompact;
       $('#nx-work-pinned').hidden = !hasWork;
+      $('#nx-work-quick').hidden = hasWork || heroCompact;
+      $('#nx-hero').classList.toggle('is-onboarding', !hasWork && !heroCompact);
       if (hasWork) $('#nx-work-pinned-name').textContent = shortDest(evalResult.dest1.name);
       updateSearchModeUi();
+      syncExploreHud();
 
       $('#nx-cond-bar').hidden = false;
       $('#nx-cond-panel').hidden = !condOpen;
@@ -488,6 +623,25 @@
       renderMorePopover();
     }
 
+    function syncExploreHud() {
+      const hud = $('#nx-explore-hud');
+      if (!hud) return;
+      const total = atlas.plates.length;
+      const rows = evalResult.plateRows || [];
+      const seenCnt = atlas.plates.filter(p => state.seen.has(p.id)).length;
+      const savedCnt = rows.filter(r => r.mastery?.saved).length;
+      const visitedCnt = rows.filter(r => r.mastery?.visited).length;
+      const show = state.housingTrack !== 'affordable' && (seenCnt + savedCnt + visitedCnt) > 0;
+      hud.hidden = !show;
+      if (!show) return;
+      const pct = Math.max(2, Math.round((seenCnt / total) * 100));
+      hud.innerHTML = `<span class="nx-hud-ring" style="--p:${pct}"></span>` +
+        `<span class="nx-hud-txt"><b>${seenCnt}</b><small>/${total}</small></span>` +
+        (savedCnt ? `<span class="nx-hud-stat is-saved">★${savedCnt}</span>` : '') +
+        (visitedCnt ? `<span class="nx-hud-stat is-visited">✓${visitedCnt}</span>` : '');
+      hud.setAttribute('aria-label', `已探索 ${seenCnt}/${total} 个片区，收藏 ${savedCnt}，实地看过 ${visitedCnt}`);
+    }
+
     function renderTopView() {
       // 保租房专场：左右完全同步，左侧列表直接展示政府保租房项目清单（绝不混排市场房片区）
       if (state.housingTrack === 'affordable') {
@@ -561,6 +715,8 @@
       const hasWork = Boolean(evalResult.dest1);
       const list = evalResult.eligiblePlates || [];
 
+      if (state.lineFocus) { renderLinePanel(); return; }
+
       // 未设上班地态：回归「从上班地开始」，绝不把远郊低价区自动排成全城 #1–#3 推荐！
       if (!hasWork) {
         const sorted = [...list];
@@ -582,50 +738,100 @@
           ['drop', '降幅优先'],
         ].map(([k, l]) => `<button type="button" data-browse-sort="${k}" aria-pressed="${browseSort === k}">${l}</button>`).join('');
 
-        const rowsHtml = sorted.length
-          ? `<div class="nx-place-list">${sorted.slice(0, 50).map(r => {
-              const saved = store.isSaved(r.plate.id);
-              const isSel = r.plate.id === state.selectedPlateId;
-              const priceText = fmtPriceMain(r);
-              const lineText = r.plate.lines?.length ? `${r.plate.lines.slice(0, 2).join('/')}号线` : '无地铁直达';
-              const tv = state.trendKind === 'mom' ? r.trend?.mom : r.trend?.yoy;
-              const tLabel = fmtTrendBadge(tv, state.trendKind);
-              let deltaHtml = '';
-              if (tLabel) {
-                const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
-                deltaHtml = `<span class="nx-pr-delta ${cls}">${esc(tLabel)}</span>`;
-              }
-              const metaBits = [
-                r.estMonthly ? `<span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>` : '',
-                `<span>${esc(lineText)}</span>`,
-                deltaHtml,
-              ].filter(Boolean).join('<span class="nx-pr-dot">·</span>');
-              return `<article class="nx-place-row${isSel ? ' is-sel' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
-                <div class="nx-pr-top">
-                  <div class="nx-pr-left">
-                    <span class="nx-pr-name">${esc(r.plate.name)}</span>
-                    <span class="nx-pr-sub">${esc(r.plate.district.replace(/区$/, ''))}</span>
-                  </div>
-                  <span class="nx-pr-price" style="font-size:14px">${esc(priceText)}</span>
-                </div>
-                <div class="nx-pr-bottom" style="padding-left:0">
-                  <div class="nx-pr-meta">${metaBits}</div>
-                  <button type="button" class="nx-star-btn" data-toggle-save="${esc(r.plate.id)}" data-save-name="${esc(r.plate.name + '片区')}" aria-pressed="${saved}" aria-label="${saved ? '取消收藏' : '收藏片区'}">${STAR_SVG(saved)}</button>
-                </div>
-              </article>`;
-            }).join('')}</div>`
+        // 同一街道多个片区共用一个「街道参考价」、或同区多个片区只有「区级均价」时，合并成一行展示，
+        // 不再出现 4–13 行一模一样的价格刷屏，也让“这个价是谁的价”一目了然
+        const groupKey = r => {
+          const g = gradeOf(r.plate);
+          if (g === 'street') return `st|${r.plate.streetId}|${r.plate.unitPrice}`;
+          if (g === 'district') return `ds|${r.plate.district}|${r.plate.unitPrice}`;
+          return `pl|${r.plate.id}`;
+        };
+        const groups = [];
+        const groupByKey = new Map();
+        for (const r of sorted.slice(0, 80)) {
+          const key = groupKey(r);
+          if (!groupByKey.has(key)) { const gr = { key, rows: [] }; groupByKey.set(key, gr); groups.push(gr); }
+          groupByKey.get(key).rows.push(r);
+        }
+
+        const renderBrowseRow = r => {
+          const saved = store.isSaved(r.plate.id);
+          const isSel = r.plate.id === state.selectedPlateId;
+          const priceText = fmtPriceMain(r);
+          const lineText = r.plate.lines?.length ? `${r.plate.lines.slice(0, 2).join('/')}号线` : '无地铁直达';
+          const tv = state.trendKind === 'mom' ? r.trend?.mom : r.trend?.yoy;
+          const tLabel = fmtTrendBadge(tv, state.trendKind);
+          let deltaHtml = '';
+          if (tLabel) {
+            const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
+            deltaHtml = `<span class="nx-pr-delta ${cls}">${esc(tLabel)}</span>`;
+          }
+          const metaBits = [
+            r.estMonthly ? `<span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>` : '',
+            `<span>${esc(lineText)}</span>`,
+            deltaHtml,
+          ].filter(Boolean).join('<span class="nx-pr-dot">·</span>');
+          return `<article class="nx-place-row${isSel ? ' is-sel' : ''}${state.seen.has(r.plate.id) ? ' is-seen' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
+            <div class="nx-pr-top">
+              <div class="nx-pr-left">
+                <span class="nx-pr-name">${esc(r.plate.name)}</span>
+                <span class="nx-pr-sub">${esc(r.plate.district.replace(/区$/, ''))}</span>
+                ${seenMark(r.plate.id)}
+              </div>
+              <span class="nx-pr-price" style="font-size:14px">${esc(priceText)}${gradeTag(r.plate)}</span>
+            </div>
+            <div class="nx-pr-bottom" style="padding-left:0">
+              <div class="nx-pr-meta">${metaBits}</div>
+              <button type="button" class="nx-star-btn" data-toggle-save="${esc(r.plate.id)}" data-save-name="${esc(r.plate.name + '片区')}" aria-pressed="${saved}" aria-label="${saved ? '取消收藏' : '收藏片区'}">${STAR_SVG(saved)}</button>
+            </div>
+          </article>`;
+        };
+
+        const renderGroupRow = gr => {
+          const first = gr.rows[0];
+          const isDist = gr.key.startsWith('ds|');
+          const title = isDist ? first.plate.district : (first.plate.streetName || first.plate.district);
+          const anySel = gr.rows.some(r => r.plate.id === state.selectedPlateId);
+          const chips = gr.rows.map(r => {
+            const saved = store.isSaved(r.plate.id);
+            return `<button type="button" class="nx-grp-chip${state.seen.has(r.plate.id) ? ' is-seen' : ''}${saved ? ' is-saved' : ''}" data-pick-plate="${esc(r.plate.id)}">${saved ? '★ ' : ''}${esc(String(r.plate.name).split('·')[0])}</button>`;
+          }).join('');
+          const why = isDist
+            ? `${gr.rows.length} 个片区只有${esc(first.plate.district)}小区均价，未细到街道`
+            : `${gr.rows.length} 个片区共用${esc(first.plate.streetName || '本街道')}的政府参考价`;
+          return `<article class="nx-place-row nx-grp-row${anySel ? ' is-sel' : ''}">
+            <div class="nx-pr-top">
+              <div class="nx-pr-left">
+                <span class="nx-pr-name">${esc(title)}</span>
+                <span class="nx-pr-sub">${gr.rows.length} 个片区</span>
+              </div>
+              <span class="nx-pr-price" style="font-size:14px">${esc(fmtPriceMain(first))}${gradeTag(first.plate)}</span>
+            </div>
+            <div class="nx-grp-why">${why}</div>
+            <div class="nx-grp-chips">${chips}</div>
+          </article>`;
+        };
+
+        const shownGroups = groups.slice(0, 40);
+        const rowsHtml = shownGroups.length
+          ? `<div class="nx-place-list">${shownGroups.map(gr => gr.rows.length > 1 ? renderGroupRow(gr) : renderBrowseRow(gr.rows[0])).join('')}</div>`
           : `<p class="nx-sub-note" style="padding:18px 14px">当前预算条件下暂无符合片区，可适当放宽预算上限。</p>`;
 
         const captionText = state.sqm > 0
-          ? `全深圳 ${state.sqm}㎡ 估月租浏览（${sorted.length} 个片区）`
-          : `全深圳参考单价浏览（${sorted.length} 个片区）`;
+          ? `全深圳 ${state.sqm}㎡ 估月租（${sorted.length} 个片区）`
+          : `全深圳参考单价（${sorted.length} 个片区）`;
 
         $('#nx-top-view').innerHTML = `
+          ${lineExploreEntryHtml()}
+          <div class="nx-browse-head">
+            <span class="nx-browse-title">先随便逛逛</span>
+            <span class="nx-browse-sub">${esc(captionText)}</span>
+          </div>
           <div class="nx-prof-strip">
             <div class="nx-prof-tabs" role="group" aria-label="浏览排序">${sortTabs}</div>
           </div>
           <div class="nx-list-caption">
-            <span>${esc(captionText)}</span>
+            <span class="nx-grade-key"><i class="is-street"></i>街道参考价 <i class="is-district"></i>区均估算 <i class="is-sample"></i>片区样本</span>
             <button type="button" class="nx-filter-toggle" data-toggle-opp aria-pressed="${!!state.oppOnly}">只看可捡漏</button>
           </div>
           ${rowsHtml}`;
@@ -690,7 +896,7 @@
             if (commText) whyClean = whyClean.replace(/^通勤\d+分\s*·?\s*/, '');
             whyClean = whyClean.replace(/[↘◆✓]\s*/gu, '').replace(/可捡漏/g, '').replace(/^·\s*|\s*·$/g, '').trim();
 
-            const metaBits = [`<span class="nx-pr-price">${esc(priceText)}</span>`];
+            const metaBits = [`<span class="nx-pr-price">${esc(priceText)}${gradeTag(r.plate)}</span>`];
             if (commText) metaBits.push(`<span class="nx-pr-dot">·</span><span>${esc(commText)}</span>`);
             if (deltaHtml) metaBits.push(`<span class="nx-pr-dot">·</span>${deltaHtml}`);
             if (sigHtml) metaBits.push(`<span class="nx-pr-dot">·</span>${sigHtml}`);
@@ -703,6 +909,7 @@
                   <span class="nx-pr-rank${isTop3 ? ' top3' : ''}${isTop1 ? ' top1' : ''}">${isTop3 ? '#' + (i + 1) : String(i + 1).padStart(2, '0')}</span>
                   <span class="nx-pr-name">${esc(r.plate.name)}</span>
                   <span class="nx-pr-sub">${esc(r.plate.district.replace(/区$/, ''))}</span>
+                  ${seenMark(r.plate.id)}
                 </div>
                 <span class="nx-pr-score${scCls}${isTop3 ? ' is-top3' : ''}">${sc}<small>分</small></span>
               </div>
@@ -716,6 +923,7 @@
 
       $('#nx-top-view').innerHTML = `
         ${bannerHtml}
+        ${lineExploreEntryHtml(true)}
         <div class="nx-prof-strip">
           <div class="nx-prof-tabs" role="group" aria-label="排序偏好">${profTabs}</div>
         </div>
@@ -1586,7 +1794,12 @@
       })}` : '';
 
       const scCls = row.fit.total >= 75 ? '' : row.fit.total >= 60 ? ' mid' : ' low';
-      const kicker = [pl.district, pl.station ? pl.station + '站' : pl.streetName, pl.lines?.length ? pl.lines.join('/') + '号线' : ''].filter(Boolean);
+      const kicker = [pl.district, pl.station ? pl.station + '站' : pl.streetName].filter(Boolean);
+      const detailLinesHtml = pl.lines?.length
+        ? `<div class="nx-detail-lines" aria-label="沿线探索">${pl.lines.map(ln =>
+            `<button type="button" class="nx-line-chip${state.lineFocus === ln ? ' is-on' : ''}" data-line-focus="${esc(ln)}" style="--lc:${lineColor(ln)}" title="沿${esc(lineLabel(ln))}探索其他片区"><i></i>${esc(ln)}</button>`
+          ).join('')}<span class="nx-detail-lines-hint">点线路，沿线逛逛</span></div>`
+        : '';
 
       const tags = [];
       if (row.premium?.status === 'premium') tags.push(`<span class="nx-meta-tag warm">${esc(premiumText(row.premium))}</span>`);
@@ -1856,7 +2069,7 @@
           </div>
         </div>
         <div class="nx-detail-hero">
-          <div><h2>${esc(pl.name)}</h2><p class="nx-kicker">${esc(kicker.join(' · '))}</p></div>
+          <div><h2>${esc(pl.name)}</h2><p class="nx-kicker">${esc(kicker.join(' · '))}</p>${detailLinesHtml}</div>
           ${heroScoreHtml}
         </div>
         <div class="nx-inset-group nx-kpi-pair">
@@ -1866,9 +2079,10 @@
             <div class="nx-kpi-sub">${esc(row.route?.label || '设上班地后测算')}</div>
           </div>
           <div class="nx-kpi-cell">
-            <div class="nx-kpi-lbl"><span>${row.estMonthly ? state.sqm + '㎡估月租' : '参考单价'}</span></div>
+            <div class="nx-kpi-lbl"><span>${row.estMonthly ? state.sqm + '㎡估月租' : '参考单价'}</span>${gradeTag(pl)}</div>
             <div class="nx-kpi-val">${row.estMonthly ? '约' + money(row.estMonthly) + '/月' : pl.unitPrice + '元/㎡'}</div>
             <div class="nx-kpi-sub">${esc(row.estMonthly ? `${pl.unitPrice}元/㎡ · ${pl.unitBasis}` : pl.unitBasis)}</div>
+            ${gradeOf(pl) === 'district' ? `<div class="nx-kpi-note">本片区暂无街道级参考价，用的是${esc(pl.district)}小区均价，实际可能偏差较大，以看房为准</div>` : gradeOf(pl) === 'street' && sameStreetCount(pl) > 1 ? `<div class="nx-kpi-note">与同街道另外 ${sameStreetCount(pl) - 1} 个片区共用这一参考价</div>` : ''}
           </div>
         </div>
         ${tags.length ? `<div class="nx-meta-pills">${tags.join('')}</div>` : ''}
@@ -2098,6 +2312,17 @@
     }
 
     function fitIntoSafeArea(box = map.world, forSelection = false) {
+      // 选中小片区时保留周边语境：视野至少覆盖约全城 1/9 宽，避免一下放大到只剩一块色块
+      if (forSelection && box && map.world) {
+        const minW = (map.world[2] - map.world[0]) * 0.11;
+        const minH = (map.world[3] - map.world[1]) * 0.11;
+        const bw = box[2] - box[0], bh = box[3] - box[1];
+        if (bw < minW || bh < minH) {
+          const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+          const hw = Math.max(bw, minW) / 2, hh = Math.max(bh, minH) / 2;
+          box = [cx - hw, cy - hh, cx + hw, cy + hh];
+        }
+      }
       const mob = isMobile();
       const left = currentLeftInset();
       const stageH = $('#nx-stage')?.clientHeight || 640;
@@ -2134,6 +2359,7 @@
       if (!roomFormPlateId) roomFormPrefill = null;
       if (!isMobile() && sideCollapsed) sideCollapsed = false;
       if (fitCamera || isMobile()) fitIntoSafeArea(pl.bounds, true);
+      state.seen.add(plateId);
       store.patch({
         macroOpen: false,
         selectedPlateId: plateId, selectedPlaceId: '', selectedLandmarkId: '',
@@ -2384,17 +2610,32 @@
       if (ev.key !== 'Escape') return;
       const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
       if (anyPopOpen) { closePopovers(); return; }
-      if (hasAnySelection()) { ev.preventDefault(); clearSelection(); }
+      if (hasAnySelection()) { ev.preventDefault(); clearSelection(); return; }
+      if (state.lineFocus) { ev.preventDefault(); exitLineFocus(); }
     });
 
     document.body.addEventListener('click', ev => {
       if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,[data-change-work],[data-prompt-work]')) closePopovers();
-      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img]');
+      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
+      if (d.lineFocus) {
+        if (state.lineFocus === d.lineFocus && el.classList.contains('is-on')) { exitLineFocus(); return; }
+        enterLineFocus(d.lineFocus);
+        return;
+      }
+      if ('lineClose' in d) { exitLineFocus(); return; }
+      if ('exploreHud' in d) {
+        if (hasAnySelection()) clearSelection();
+        sideTab = 'pk';
+        if (isMobile()) mobTab = 'pk';
+        if (!isMobile() && sideCollapsed) sideCollapsed = false;
+        refresh();
+        return;
+      }
       if (d.sideTab) {
         sideTab = d.sideTab;
         clearSelection();
