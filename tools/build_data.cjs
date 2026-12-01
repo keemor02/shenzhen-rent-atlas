@@ -28,6 +28,8 @@ const affSpec = readJson('sources/v3/affordable-housing.json');
 const workplaceSpec = readJson('sources/v3/workplaces.json');
 const streetPopSpec = readJson('sources/v3/street-population.json');
 const multiRentSpec = readJson('sources/v3/multi-source-rents.json');
+const noiseSpec = readJson('sources/v3/noise-corridors.json');
+const microCommSpec = readJson('sources/v3/micro-communities.json');
 const streetFeatures = readJson('sources/fine/streets.geojson').features || [];
 const atlasAsOf = [affSpec.asOf, base.listingCheckedAt, fine.asof]
   .filter(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))
@@ -937,6 +939,103 @@ for (const pl of plates) {
   pl.affordableIds = affByPlate.get(pl.id) || [];
 }
 
+// 6.6 深圳高架快速路与地铁高架噪声带（GCJ-02 真实线位，地铁高架段直接复用精确站点坐标）
+function pointToSegMeters(pt, a, b) {
+  const cosLat = Math.cos(pt[1] * RAD);
+  const px = pt[0] * 111320 * cosLat, py = pt[1] * 110574;
+  const ax = a[0] * 111320 * cosLat, ay = a[1] * 110574;
+  const bx = b[0] * 111320 * cosLat, by = b[1] * 110574;
+  const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+  const t = len2 < 1e-6 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+function pointToLineMeters(pt, coords) {
+  let best = Infinity;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const d = pointToSegMeters(pt, coords[i], coords[i + 1]);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+const noiseCorridors = (noiseSpec.corridors || []).map(c => {
+  const coords = Array.isArray(c.stations) && c.stations.length
+    ? c.stations.map(st => {
+        const ll = stationCoords.get(st);
+        if (!ll) throw new Error(`Unknown station in noise corridor ${c.id}: ${st}`);
+        return [Number(ll[0].toFixed(5)), Number(ll[1].toFixed(5))];
+      })
+    : c.coords;
+  const pts = coords.map(project);
+  const p = 'M' + pts.map(pt => `${round1(pt[0])},${round1(pt[1])}`).join('L');
+  const mid = pts[Math.floor(pts.length / 2)];
+  const bounds = [
+    round1(Math.min(...pts.map(x => x[0]))),
+    round1(Math.min(...pts.map(x => x[1]))),
+    round1(Math.max(...pts.map(x => x[0]))),
+    round1(Math.max(...pts.map(x => x[1]))),
+  ];
+  return {
+    id: c.id, name: c.name, short: c.short || c.name,
+    kind: c.kind, severity: c.severity || 'mid',
+    p, bounds, xy: [round1(mid[0]), round1(mid[1])],
+    coords, fact: c.fact, check: c.check,
+  };
+});
+
+// 6.7 代表住区文字参考表（仅用于片区详情折叠参考，不在主图撒点或建局部残缺建筑块）
+const microCommMap = new Map();
+const pushMicro = item => {
+  if (!item?.id || !item.name || !plateIdSet.has(item.plateId)) return;
+  const dedupKey = `${item.plateId}|${item.name.replace(/\s+/g, '')}`;
+  if (microCommMap.has(dedupKey)) return;
+  microCommMap.set(dedupKey, item);
+};
+for (const p of places) {
+  if (p.isMarketProxy || !p.housingTypes?.length || !REAL_ESTATE_KINDS.has(p.kind)) continue;
+  const primaryType = p.housingTypes.includes('modernEstate') ? 'modernEstate'
+    : p.housingTypes.includes('oldEstate') ? 'oldEstate'
+    : p.housingTypes.includes('apartment') ? 'apartment'
+    : p.housingTypes.includes('affordable') ? 'affordable'
+    : 'village';
+  pushMicro({
+    id: p.id, name: p.shortName || p.name, plateId: p.plateId,
+    station: p.station || '', walkMin: p.walkMin ?? null,
+    coord: p.coord, xy: p.xy, housingType: primaryType,
+    vibe: (p.pros && p.pros[0]) || p.anchor || '',
+    watchout: (p.watchouts && p.watchouts[0]) || '',
+    fromPlace: true,
+  });
+}
+for (const mc of microCommSpec.communities || []) {
+  if (!plateIdSet.has(mc.plateId)) throw new Error(`Unknown plateId in micro-communities: ${mc.id} -> ${mc.plateId}`);
+  const stLL = stationCoords.get(mc.station);
+  if (!stLL) throw new Error(`Unknown station in micro-communities: ${mc.id} -> ${mc.station}`);
+  const d = meter(mc.coord, stLL);
+  if (d > 2200) throw new Error(`Micro community ${mc.name} coord drifted ${Math.round(d)}m from station ${mc.station}`);
+  pushMicro({
+    id: mc.id, name: mc.name, plateId: mc.plateId,
+    station: mc.station, walkMin: mc.walkMin ?? null,
+    coord: mc.coord, xy: project(mc.coord), housingType: mc.housingType || 'modernEstate',
+    vibe: mc.vibe || '', watchout: mc.watchout || '',
+    fromPlace: false,
+  });
+}
+const microCommunities = [...microCommMap.values()];
+const microByPlate = new Map();
+for (const mc of microCommunities) {
+  if (!microByPlate.has(mc.plateId)) microByPlate.set(mc.plateId, []);
+  microByPlate.get(mc.plateId).push(mc.id);
+}
+for (const pl of plates) {
+  pl.microIds = microByPlate.get(pl.id) || [];
+  pl.noiseCorridors = noiseCorridors
+    .map(c => ({ id: c.id, name: c.short, kind: c.kind, meters: Math.round(pointToLineMeters(pl.coord, c.coords)) }))
+    .filter(x => x.meters <= 950)
+    .sort((a, b) => a.meters - b.meters)
+    .slice(0, 3);
+}
+
 // 7. Unified 600+ Destination Directory: Workplaces + Landmarks + Metro Stations + Bus Hubs + Plates + Estates + Facilities
 const destMap = new Map();
 function addDest(name, kind, coord, district = '', extraId = '', aliases = [], note = '') {
@@ -970,6 +1069,8 @@ const atlasV3 = {
   streetClips,
   plates,
   places,
+  microCommunities,
+  noiseCorridors,
   terrain,
   landmarks,
   metroLines,
@@ -991,4 +1092,5 @@ fs.writeFileSync(outFile, JSON.stringify(atlasV3), 'utf8');
 console.log(`data/atlas-v3.json · ${(fs.statSync(outFile).size / 1024).toFixed(1)} KB`);
 console.log(`  无缝拼图板块: ${plates.length} (含单价: ${plates.filter(p => p.unitPrice > 0).length}/${plates.length})`);
 console.log(`  山体: ${terrain.mountains.length} | 水库: ${terrain.water.length} | 地铁线: ${metroLines.length} | 固定地标: ${landmarks.length}`);
+console.log(`  代表住区参考: ${microCommunities.length} | 高架/轨交噪声带: ${noiseCorridors.length}`);
 console.log(`  全城可设目的地: ${destinations.length} 处 | 细化片区/楼盘: ${places.filter(p => !p.isMarketProxy).length} | 核验设施: ${facilities.length}`);

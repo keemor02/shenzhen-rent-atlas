@@ -1,0 +1,73 @@
+{
+  "asOf": "2026-11-27",
+  "note": "深圳热门通勤走廊代表性微观住区锚点（GCJ-02 真实片区坐标，构建脚本自动校验距锚点地铁站 <= 1.8km；仅提供客观住区类型、步行到站估算与居住特征，不编造具体挂牌价）",
+  "communities": [
+    { "id": "mc-chaguang", "name": "茶光村", "plateId": "p-xilicenter", "station": "茶光", "walkMin": 5, "coord": [113.9522, 22.5754], "housingType": "village", "vibe": "7号线口大村，烟火气浓、到科技园北通勤便利", "watchout": "巷道较密，低楼层采光和潮湿需实测" },
+    { "id": "mc-liuxianju", "name": "留仙居", "plateId": "p-xilicenter", "station": "西丽", "walkMin": 8, "coord": [113.9510, 22.5832], "housingType": "modernEstate", "vibe": "西丽核心成熟大花园小区，配套齐、安静度较好", "watchout": "北侧近留仙大道一排留意车流声" },
+    { "id": "mc-zhongguan", "name": "众冠时代广场", "plateId": "p-xilicenter", "station": "西丽", "walkMin": 4, "coord": [113.9562, 22.5818], "housingType": "apartment", "vibe": "5/7号线交汇地铁上盖商圈，楼下即天虹与餐饮", "watchout": "核实所选房源水电性质与管理费标准" },
+
+    { "id": "mc-pingshan", "name": "平山村", "plateId": "p-univtown", "station": "大学城", "walkMin": 6, "coord": [113.9635, 22.5844], "housingType": "village", "vibe": "紧邻大学城与哈工大，学生和科技园上班族多，氛围相对干净", "watchout": "靠留仙大道一侧注意高架与车流" },
+    { "id": "mc-tanglangcheng", "name": "塘朗城", "plateId": "p-univtown", "station": "塘朗", "walkMin": 3, "coord": [113.9985, 22.5916], "housingType": "modernEstate", "vibe": "5号线地铁上盖次新盘，背靠塘朗山、景观通透", "watchout": "临5号线高架侧务必关窗开窗实测轨交声" },
+    { "id": "mc-santai", "name": "桑泰丹华府", "plateId": "p-univtown", "station": "大学城", "walkMin": 11, "coord": [113.9720, 22.5865], "housingType": "modernEstate", "vibe": "大学城安静品质次新花园，低密舒适", "watchout": "步行到地铁略远，骑单车接驳更轻松" },
+
+    { "id": "mc-zhuguangcun", "name": "珠光村", "plateId": "p-zhuguang", "station": "珠光", "walkMin": 4, "coord": [113.9585, 22.5675], "housingType": "village", "vibe": "7号线口性价比大村，南山内环少见的低门槛落脚点", "watchout": "东侧靠近沙河西路与北环立交，选村内靠中栋更安静" },
+    { "id": "mc-taoyuancun", "name": "桃源村", "plateId": "p-zhuguang", "station": "桃源村", "walkMin": 5, "coord": [113.9808, 22.5635], "housingType": "oldEstate", "vibe": "深圳标志性超大型安静居家社区，绿化极佳、贴近塘朗山", "watchout": "老楼梯房居多，看房重点查电梯加装与水压" },
+    { "id": "mc-baonengcheng", "name": "宝能城", "plateId": "p-zhuguang", "station": "塘朗", "walkMin": 6, "coord": [113.9935, 22.5882], "housingType": "modernEstate", "vibe": "塘朗山脚大型次新花园与商场综合体，居住品质高", "watchout": "早高峰进南山核心路网较易缓行" },
+
+    { "id": "mc-runda", "name": "润达圆庭", "plateId": "p-hongshan", "station": "红山", "walkMin": 5, "coord": [114.0205, 22.6202], "housingType": "modernEstate", "vibe": "红山核心次新花园，紧邻红山6979与4/6号线双线", "watchout": "东侧临近4号线高架，优先选西向或中庭朝向" },
+    { "id": "mc-shuixie", "name": "水榭春天", "plateId": "p-hongshan", "station": "红山", "walkMin": 8, "coord": [114.0185, 22.6258], "housingType": "modernEstate", "vibe": "龙华标杆大型成熟花园，自带商业与绿化大中庭", "watchout": "分期较多，五六期距地铁比一二期更近" },
+    { "id": "mc-jiuzuan", "name": "龙光玖钻", "plateId": "p-hongshan", "station": "红山", "walkMin": 4, "coord": [114.0252, 22.6238], "housingType": "apartment", "vibe": "红山站旁超高密度次新公寓群，自带商业吃喝方便", "watchout": "多为商务公寓，务必核清商水商电与早晚等电梯时长" },
+
+    { "id": "mc-zhangkeng", "name": "樟坑村", "plateId": "p-minzhi", "station": "民治", "walkMin": 8, "coord": [114.0365, 22.6162], "housingType": "village", "vibe": "深圳北东侧著名高性价比城中村，去福田和北站换乘快", "watchout": "村内栋距参差，优先选巷口亮堂、有门禁的新改楼" },
+    { "id": "mc-baishilong", "name": "白石龙村", "plateId": "p-minzhi", "station": "白石龙", "walkMin": 6, "coord": [114.0418, 22.6052], "housingType": "village", "vibe": "4号线进福田前一站，通勤福田CBD耗时短、选择多", "watchout": "4号线早高峰进关极为拥挤，建议提前实测排队时长" },
+    { "id": "mc-jinyu", "name": "万科金域华府", "plateId": "p-minzhi", "station": "白石龙", "walkMin": 7, "coord": [114.0445, 22.6085], "housingType": "modernEstate", "vibe": "白石龙成熟品质大花园，物业口碑较稳、生活便利", "watchout": "靠梅龙大道侧注意车流声" },
+
+    { "id": "mc-minlecun", "name": "民乐村", "plateId": "p-minle", "station": "民乐", "walkMin": 7, "coord": [114.0462, 22.5968], "housingType": "village", "vibe": "梅林关口低门槛大村，公交通勤福田线路极多", "watchout": "邻近梅观高速与梅林关，临路外围楼栋噪声明显" },
+    { "id": "mc-shuxiang", "name": "书香门第", "plateId": "p-minle", "station": "民乐", "walkMin": 5, "coord": [114.0518, 22.5982], "housingType": "modernEstate", "vibe": "民乐站旁成熟花园大盘，自带星河COCO City", "watchout": "紧贴梅林关立交，选远离主干道的内部楼栋" },
+
+    { "id": "mc-shangmeilincun", "name": "上梅林新村", "plateId": "p-shangmeilin", "station": "上梅林", "walkMin": 5, "coord": [114.0575, 22.5724], "housingType": "village", "vibe": "福田4/9号线双线旁城中村，紧邻卓悦汇与夜市美食", "watchout": "夜间食肆热闹，临街低楼层留意油烟与声响" },
+    { "id": "mc-meilinyicun", "name": "梅林一村", "plateId": "p-shangmeilin", "station": "下梅林", "walkMin": 6, "coord": [114.0472, 22.5678], "housingType": "oldEstate", "vibe": "梅林水库南侧超大型安静社区，背山近公园、居家感强", "watchout": "楼龄较早，重点查户型隔音与卫生间防水" },
+    { "id": "mc-lixiang", "name": "理想公馆", "plateId": "p-shangmeilin", "station": "上梅林", "walkMin": 4, "coord": [114.0612, 22.5712], "housingType": "modernEstate", "vibe": "上梅林核心小户型密集电梯盘，年轻白领占比高", "watchout": "梯户比偏高，早高峰电梯等待时间建议实测" },
+
+    { "id": "mc-xiameilincun", "name": "下梅林村", "plateId": "p-xiameilin", "station": "下梅林", "walkMin": 5, "coord": [114.0412, 22.5682], "housingType": "village", "vibe": "9号线福田北区生活圈，租金较福田南低一档", "watchout": "背靠山坡部分巷道有坡度，晚归留意照明" },
+    { "id": "mc-lvjinghongwan", "name": "绿景虹湾", "plateId": "p-xiameilin", "station": "梅景", "walkMin": 3, "coord": [114.0365, 22.5625], "housingType": "modernEstate", "vibe": "9号线梅景站上盖次新花园与佐阾虹湾商场，生活极便利", "watchout": "紧贴北环大道，南向临路户型务必实测隔音" },
+
+    { "id": "mc-shangsha", "name": "上沙村", "plateId": "p-shawei", "station": "上沙", "walkMin": 5, "coord": [114.0352, 22.5218], "housingType": "village", "vibe": "7号线福田超高人气城中村，美食与菜市极丰富", "watchout": "村体大、巷道密，靠近滨河大道北侧注意车流声" },
+    { "id": "mc-xiasha", "name": "下沙村", "plateId": "p-shawei", "station": "下沙", "walkMin": 5, "coord": [114.0258, 22.5265], "housingType": "village", "vibe": "9号线口紧邻KK ONE商圈，去车公庙/科技园均快", "watchout": "高密度握手楼较多，务必选高楼层或临广场采光房" },
+    { "id": "mc-shaweicun", "name": "沙尾村", "plateId": "p-shawei", "station": "沙尾", "walkMin": 5, "coord": [114.0438, 22.5192], "housingType": "village", "vibe": "7号线福田南低门槛核心村，餐饮夜宵密集", "watchout": "部分老旧统建楼无电梯，留意楼层与潮湿" },
+
+    { "id": "mc-shuiwei", "name": "水围村", "plateId": "p-huanggang", "station": "福民", "walkMin": 6, "coord": [114.0632, 22.5195], "housingType": "village", "vibe": "4/7/10号线三线环绕，水围1368文化街区整洁度优于普通城中村", "watchout": "热门地段优质翻新单间租金偏高，需对比同价老小区" },
+    { "id": "mc-huanggangcun", "name": "皇岗村", "plateId": "p-huanggang", "station": "皇岗村", "walkMin": 5, "coord": [114.0585, 22.5238], "housingType": "village", "vibe": "7号线口福田中心南翼，步行可达会展中心与公园", "watchout": "老楼与新楼混杂，看房核清房东原件与管理费" },
+    { "id": "mc-huangyuyuan", "name": "皇御苑", "plateId": "p-huanggang", "station": "皇岗口岸", "walkMin": 6, "coord": [114.0725, 22.5242], "housingType": "oldEstate", "vibe": "皇岗口岸旁大型花园小区，户型方正、安保规范", "watchout": "靠滨河大道与口岸立交侧注意夜间过境货车声" },
+
+    { "id": "mc-jingmicun", "name": "景蜜村", "plateId": "p-jingtian", "station": "景田", "walkMin": 6, "coord": [114.0415, 22.5558], "housingType": "oldEstate", "vibe": "2/9号线莲花山北侧安静老社区，临景蜜公园舒适度高", "watchout": "多层老小区居多，留意楼龄与爬楼高度" },
+    { "id": "mc-tianjian", "name": "天健名苑", "plateId": "p-jingtian", "station": "景田", "walkMin": 5, "coord": [114.0458, 22.5542], "housingType": "modernEstate", "vibe": "景田核心电梯花园，生活氛围安静成熟、交通四通八达", "watchout": "整租两房以上为主，单人合租需核对室友作息" },
+
+    { "id": "mc-daxincun", "name": "大新村", "plateId": "p-taoyuandaxin", "station": "大新", "walkMin": 4, "coord": [113.9168, 22.5345], "housingType": "village", "vibe": "1号线直通高新园/前海，南山老城成熟城中村", "watchout": "村内部分区域临桃园路与南山大道，注意门窗密封" },
+    { "id": "mc-feicuimingzhu", "name": "田厦翡翠明珠", "plateId": "p-taoyuandaxin", "station": "桃园", "walkMin": 3, "coord": [113.9242, 22.5334], "housingType": "modernEstate", "vibe": "1/12号线桃园站口品质电梯盘，去深大与科技园极近", "watchout": "临桃园路一侧车流较密" },
+
+    { "id": "mc-xiangnancun", "name": "向南村", "plateId": "p-nanyou", "station": "南山", "walkMin": 6, "coord": [113.9235, 22.5198], "housingType": "village", "vibe": "11/12号线南山站旁高性价比大村，吃喝购物步行即达", "watchout": "老楼密集，部分低层采光有限" },
+    { "id": "mc-nanyoub", "name": "南油生活B区", "plateId": "p-nanyou", "station": "南油", "walkMin": 6, "coord": [113.9288, 22.5126], "housingType": "oldEstate", "vibe": "9/12号线成熟宜居老社区，树荫多、去后海/前海都顺", "watchout": "多为90年代楼梯房，看房注意水压和空调老化" },
+
+    { "id": "mc-baishizhoucun", "name": "白石洲（上白石/塘头）", "plateId": "p-baishizhou", "station": "白石洲", "walkMin": 5, "coord": [113.9688, 22.5426], "housingType": "village", "vibe": "1号线距科技园仅1–2站，全南山核心区极低通勤过渡带", "watchout": "周边有旧改施工区域，选房务必现场确认围挡与施工时间" },
+
+    { "id": "mc-fanshen47", "name": "翻身47/48区", "plateId": "p-fanshen", "station": "翻身", "walkMin": 6, "coord": [113.8965, 22.5618], "housingType": "oldEstate", "vibe": "5号线翻身老牌成熟街区，美食密度极高、步行到宝中不远", "watchout": "老旧步梯楼与村房混杂，注意防潮与夜间楼下宵夜声" },
+    { "id": "mc-hongfalingyu", "name": "宏发领域", "plateId": "p-baozhong", "station": "宝安中心", "walkMin": 4, "coord": [113.8888, 22.5568], "housingType": "modernEstate", "vibe": "1/5号线宝安中心站旁高品质花园，紧邻壹方城", "watchout": "南侧临创业一路，优先中庭静音户型" },
+    { "id": "mc-xingfuhaian", "name": "幸福海岸", "plateId": "p-baozhong", "station": "宝安中心", "walkMin": 7, "coord": [113.8825, 22.5515], "housingType": "modernEstate", "vibe": "宝中核心低密大社区，步行可达欢乐港湾与海滨广场", "watchout": "户型偏大，单人租多以合租次卧为主" },
+
+    { "id": "mc-lingzhixincun", "name": "灵芝新村", "plateId": "p-lingzhi", "station": "灵芝", "walkMin": 5, "coord": [113.9032, 22.5715], "housingType": "oldEstate", "vibe": "5/12号线双线旁成熟老小区，生活成本比大悦城周边更友好", "watchout": "多为老步梯社区，注意停车与楼道照明" },
+    { "id": "mc-qinchengda", "name": "勤诚达22世纪", "plateId": "p-lingzhi", "station": "洪浪北", "walkMin": 6, "coord": [113.9078, 22.5728], "housingType": "modernEstate", "vibe": "新安成熟次新大盘，自带商业且紧邻灵芝公园", "watchout": "临创业二路一排注意高峰期车流" },
+
+    { "id": "mc-jingbei", "name": "径贝新村", "plateId": "p-xixiang", "station": "坪洲", "walkMin": 7, "coord": [113.8765, 22.5688], "housingType": "village", "vibe": "坪洲与西乡之间的大规模城中村，紧邻宝安大仟里", "watchout": "靠宝安大道西侧车流量大，选村内靠中更清净" },
+    { "id": "mc-shengtaosha", "name": "圣淘沙骏园", "plateId": "p-xixiang", "station": "西乡", "walkMin": 4, "coord": [113.8648, 22.5728], "housingType": "modernEstate", "vibe": "1号线西乡站旁知名成熟花园，绿化与游泳池配套齐", "watchout": "西乡站早高峰1号线南下进南山需预留排队时间" },
+
+    { "id": "mc-dafapu", "name": "大发埔社区", "plateId": "p-wuhe", "station": "五和", "walkMin": 8, "coord": [114.0642, 22.6252], "housingType": "village", "vibe": "5/10号线五和站旁低门槛城中村，直通福田与南山", "watchout": "五和早高峰换乘压力大，留意步行到站口实测距离" },
+    { "id": "mc-wankediwu", "name": "万科第五园", "plateId": "p-wuhe", "station": "光雅园", "walkMin": 9, "coord": [114.0658, 22.6152], "housingType": "modernEstate", "vibe": "坂田南大型徽派风格低密大社区，绿化与安静度出色", "watchout": "靠南坪快速侧楼栋注意高架声" },
+
+    { "id": "mc-wankecheng", "name": "万科城", "plateId": "p-huaweibantian", "station": "贝尔路", "walkMin": 10, "coord": [114.0682, 22.6462], "housingType": "modernEstate", "vibe": "华为坂田基地旁超大型成熟品质社区，环境安静整洁", "watchout": "社区体量大，不同组团到地铁站步行差距明显" },
+    { "id": "mc-gangtou", "name": "岗头新围仔", "plateId": "p-huaweibantian", "station": "岗头", "walkMin": 6, "coord": [114.0738, 22.6585], "housingType": "village", "vibe": "10号线岗头站旁紧邻华为研发区，通勤华为极快", "watchout": "优先选近地铁口的新装电梯民房" },
+
+    { "id": "mc-yicheng", "name": "壹成中心花园", "plateId": "p-longhuacenter", "station": "龙华", "walkMin": 8, "coord": [114.0285, 22.6525], "housingType": "modernEstate", "vibe": "龙华中心超大型次新盘，楼下即壹方天地全业态商圈", "watchout": "靠近人民路主干道及商业广场低楼层偏热闹" },
+    { "id": "mc-xinyi", "name": "信义假日名城", "plateId": "p-bujicenter", "station": "百鸽笼", "walkMin": 5, "coord": [114.1282, 22.5968], "housingType": "modernEstate", "vibe": "5号线百鸽笼站旁成熟大盘，自带万象汇商业，进罗湖福田快", "watchout": "布吉片区早高峰地面道路易堵，优先轨交通勤" }
+  ]
+}
