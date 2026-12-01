@@ -471,7 +471,14 @@
         if (wantSubStrip) {
           const items = [];
           if (active && !row.eligible) {
-            items.push({ kind: 'chip', text: '超上限', bg: '#5c261e', tc: '#ffc4b8', w: 38 });
+            const exChip = row.routeIssue === 'mode-unsupported'
+              ? '暂不支持'
+              : row.routeIssue === 'unreachable'
+                ? (state.mode === 'bus' ? '无公交' : '无路线')
+                : (row.exclusions?.includes('超预算') && !row.exclusions?.includes('通勤超上限'))
+                  ? '超预算'
+                  : '超上限';
+            items.push({ kind: 'chip', text: exChip, bg: '#5c261e', tc: '#ffc4b8', w: Math.ceil(textWidth(exChip, subFs) + 10) });
           }
           if (k >= 2.6 || active) {
             const mt = formatMetroTag(pl.lines);

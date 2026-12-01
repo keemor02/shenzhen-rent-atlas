@@ -1675,6 +1675,49 @@ a:hover { text-decoration: underline; }
   font-weight: 650;
 }
 .nx-pk-cta-mini:hover { background: var(--good); color: #ffffff; }
+.nx-del-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.nx-del-yes {
+  border: 0;
+  background: var(--warm);
+  color: #ffffff;
+  border-radius: 6px;
+  padding: 2.5px 8px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.nx-del-yes:hover { filter: brightness(1.06); }
+.nx-mode-warn {
+  margin: 10px 12px 2px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(209, 73, 51, 0.08);
+  border: 0.5px solid rgba(209, 73, 51, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #8c2616;
+}
+.nx-mode-warn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nx-mode-recover-btn {
+  border: 0.5px solid rgba(29, 122, 70, 0.34);
+  background: #ffffff;
+  color: var(--good);
+  border-radius: 7px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.nx-mode-recover-btn:hover { background: var(--good); color: #ffffff; }
 .nx-pk-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; align-self: center; }
 
 .nx-pk-tip {

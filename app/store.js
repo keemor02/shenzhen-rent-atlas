@@ -96,16 +96,38 @@
     const journal = new Map();
     const rooms = new Map();
     let chosenId = '';
+    let storageOk = true;
+    const loadWarnings = [];
 
     const readLS = k => { try { return global.localStorage?.getItem(k) ?? null; } catch { return null; } };
-    const writeLS = (k, v) => { try { global.localStorage?.setItem(k, v); return true; } catch { return false; } };
+    const writeLS = (k, v) => {
+      try {
+        if (!global.localStorage || typeof global.localStorage.setItem !== 'function') {
+          storageOk = false;
+          return false;
+        }
+        global.localStorage.setItem(k, v);
+        storageOk = true;
+        return true;
+      } catch {
+        storageOk = false;
+        return false;
+      }
+    };
 
-    function loadJournal() {
+    function loadJournal(clearFirst = false) {
       const raw = readLS(JOURNAL_KEY);
-      if (!raw) return;
+      if (!raw) {
+        if (clearFirst) { journal.clear(); chosenId = ''; }
+        return true;
+      }
       try {
         const parsed = JSON.parse(raw);
-        if (parsed?.format !== FORMAT || !Array.isArray(parsed.entries)) return;
+        if (parsed?.format !== FORMAT || !Array.isArray(parsed.entries)) {
+          if (!clearFirst) loadWarnings.push('收藏记录格式异常');
+          return false;
+        }
+        if (clearFirst) journal.clear();
         for (const e of parsed.entries) {
           if (!e?.id || !e?.name) continue;
           journal.set(e.id, {
@@ -127,11 +149,15 @@
           });
         }
         chosenId = typeof parsed.chosenId === 'string' && journal.has(parsed.chosenId) ? parsed.chosenId : '';
-      } catch {}
+        return true;
+      } catch {
+        if (!clearFirst) loadWarnings.push('收藏手记缓存已损坏');
+        return false;
+      }
     }
 
     function saveJournal() {
-      writeLS(JOURNAL_KEY, JSON.stringify({
+      return writeLS(JOURNAL_KEY, JSON.stringify({
         format: FORMAT,
         version: 1,
         chosenId,
@@ -184,24 +210,55 @@
       };
     }
 
-    function loadRooms() {
+    function loadRooms(clearFirst = false) {
       const raw = readLS(ROOMS_KEY);
-      if (!raw) return;
+      if (!raw) {
+        if (clearFirst) rooms.clear();
+        return true;
+      }
       try {
         const parsed = JSON.parse(raw);
-        const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.rooms) ? parsed.rooms : []);
+        const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.rooms) ? parsed.rooms : null);
+        if (!list) {
+          if (!clearFirst) loadWarnings.push('看房卡片格式异常');
+          return false;
+        }
+        if (clearFirst) rooms.clear();
         for (const item of list) {
           const clean = sanitizeRoom(item);
           if (clean) rooms.set(clean.id, clean);
         }
-      } catch {}
+        return true;
+      } catch {
+        if (!clearFirst) loadWarnings.push('看房卡片缓存已损坏');
+        return false;
+      }
     }
 
     function saveRooms() {
-      writeLS(ROOMS_KEY, JSON.stringify({
+      return writeLS(ROOMS_KEY, JSON.stringify({
         version: 1,
         rooms: [...rooms.values()],
       }));
+    }
+
+    function mergeSeenFromStorage() {
+      const raw = readLS(SESSION_KEY);
+      if (!raw) return false;
+      try {
+        const s = JSON.parse(raw);
+        if (!Array.isArray(s?.seen)) return false;
+        let changed = false;
+        for (const id of s.seen) {
+          if (typeof id === 'string' && !state.seen.has(id)) {
+            state.seen.add(id);
+            changed = true;
+          }
+        }
+        return changed;
+      } catch {
+        return false;
+      }
     }
 
     function loadSession() {
@@ -209,7 +266,10 @@
       if (!raw) return;
       try {
         const s = JSON.parse(raw);
-        if (!s || typeof s !== 'object') return;
+        if (!s || typeof s !== 'object') {
+          loadWarnings.push('会话设置格式异常');
+          return;
+        }
         const isV5Session = s.v5 === true;
         if (s.layers && typeof s.layers === 'object') {
           for (const k of ALL_LAYERS) {
@@ -284,11 +344,15 @@
           }
         }
         if (Array.isArray(s.seen)) state.seen = new Set(s.seen.filter(x => typeof x === 'string'));
-      } catch {}
+      } catch {
+        loadWarnings.push('会话设置缓存已损坏');
+      }
     }
 
     function saveSession() {
-      writeLS(SESSION_KEY, JSON.stringify({
+      // 多标签页并发探索时先并入对方已探索的 seen 印记，避免覆盖丢失
+      mergeSeenFromStorage();
+      return writeLS(SESSION_KEY, JSON.stringify({
         v5: true,
         housingTrack: state.housingTrack, mapFilter: state.mapFilter, lastMarketFill: state.lastMarketFill,
         layers: state.layers, fillLayer: state.fillLayer, profile: state.profile, rankOpen: state.rankOpen, wlTab: state.wlTab,
@@ -444,8 +508,10 @@
       } else {
         journal.set(id, prev);
       }
-      saveJournal();
-      state.status = prev.saved ? `已收藏：${prev.name}` : `已移除：${prev.name}`;
+      const savedOk = saveJournal();
+      state.status = savedOk
+        ? (prev.saved ? `已收藏：${prev.name}` : `已移除：${prev.name}`)
+        : '本机存储写入失败（无痕模式或空间已满），收藏未永久保存，请及时导出备份';
       onChange?.();
       return prev.saved;
     }
@@ -469,8 +535,10 @@
       prev.observed = fields.observed || prev.observed || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
       prev.updatedAt = new Date().toISOString();
       journal.set(id, prev);
-      saveJournal();
-      state.status = `已保存踩点记录：${prev.name}`;
+      const savedOk = saveJournal();
+      state.status = savedOk
+        ? `已保存踩点记录：${prev.name}`
+        : '本机存储写入失败（无痕模式或空间已满），踩点记录未永久保存';
       onChange?.();
     }
 
@@ -497,8 +565,10 @@
       });
       if (!clean) return null;
       rooms.set(clean.id, clean);
-      saveRooms();
-      state.status = prev ? `已更新看房卡片：${clean.title}` : `已记录看房卡片：${clean.title}`;
+      const savedOk = saveRooms();
+      state.status = savedOk
+        ? (prev ? `已更新看房卡片：${clean.title}` : `已记录看房卡片：${clean.title}`)
+        : '本机存储写入失败（无痕模式或空间已满），看房记录仅在当前页生效，请导出备份';
       onChange?.();
       return clean;
     }
@@ -507,8 +577,10 @@
       const prev = rooms.get(id);
       if (!prev) return false;
       rooms.delete(id);
-      saveRooms();
-      state.status = `已删除看房卡片：${prev.title}`;
+      const savedOk = saveRooms();
+      state.status = savedOk
+        ? `已删除看房卡片：${prev.title}`
+        : '本机存储写入失败，删除操作未同步到本机缓存';
       onChange?.();
       return true;
     }
@@ -522,7 +594,12 @@
     }
 
     function importBackup(jsonText) {
-      const parsed = JSON.parse(jsonText);
+      let parsed;
+      try {
+        parsed = JSON.parse(jsonText);
+      } catch {
+        throw new Error('备份文件不是有效的 JSON 格式，未改动现有记录。');
+      }
       if (parsed?.format !== FORMAT || parsed?.version !== 1 || !Array.isArray(parsed.entries)) {
         throw new Error('请选择本工具导出的看房手记/收藏 JSON 文件。');
       }
@@ -546,6 +623,7 @@
           merged++;
         }
       }
+      let roomsSavedOk = true;
       if (Array.isArray(parsed.rooms)) {
         for (const r of parsed.rooms) {
           const clean = sanitizeRoom(r);
@@ -556,11 +634,13 @@
             merged++;
           }
         }
-        saveRooms();
+        roomsSavedOk = saveRooms();
       }
       if (!chosenId && typeof parsed.chosenId === 'string' && journal.has(parsed.chosenId)) chosenId = parsed.chosenId;
-      saveJournal();
-      state.status = `已导入并合并 ${merged} 条记录`;
+      const journalSavedOk = saveJournal();
+      state.status = (roomsSavedOk && journalSavedOk)
+        ? `已导入并合并 ${merged} 条记录`
+        : `已载入 ${merged} 条记录，但本机存储写入失败（无痕模式或空间已满）`;
       onChange?.();
       return merged;
     }
@@ -571,16 +651,45 @@
         .sort((a, b) => Number(b.saved) - Number(a.saved) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
     }
 
+    // 多标签页实时同步：另一标签页收藏、记房或探索片区后自动拉取合并，避免相互覆盖
+    function syncFromStorage(key) {
+      let changed = false;
+      if (!key || key === JOURNAL_KEY) {
+        if (loadJournal(true)) changed = true;
+      }
+      if (!key || key === ROOMS_KEY) {
+        if (loadRooms(true)) changed = true;
+      }
+      if (!key || key === SESSION_KEY) {
+        if (mergeSeenFromStorage()) changed = true;
+      }
+      if (changed) onChange?.();
+      return changed;
+    }
+
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('storage', ev => {
+        if (!ev || (ev.key !== null && ev.key !== JOURNAL_KEY && ev.key !== ROOMS_KEY && ev.key !== SESSION_KEY)) return;
+        syncFromStorage(ev.key);
+      });
+    }
+
     loadJournal();
     loadRooms();
     loadSession();
+    if (loadWarnings.length) {
+      state.status = `本机部分旧缓存损坏（${loadWarnings.join('、')}），已跳过异常项`;
+    }
 
     return {
       state, patch, toggleLayer, setFillLayer, setHousingTrack, toggleMapFilter, applyMapPreset,
       setProfile, setWeight, PROFILES, RED_FLAGS, STAR_KEYS, WEIGHT_KEYS,
       toggleUsedHub, getEntry, isSaved, toggleSave, saveNote,
       listRooms, roomsForPlate, getRoom, saveRoom, deleteRoom,
-      exportBackup, importBackup, savedEntries, saveSession, COLOR_LAYERS, MARKET_COLOR_LAYERS,
+      exportBackup, importBackup, savedEntries, saveSession, syncFromStorage,
+      isStorageOk: () => storageOk,
+      getLoadWarnings: () => [...loadWarnings],
+      COLOR_LAYERS, MARKET_COLOR_LAYERS,
     };
   }
 

@@ -85,7 +85,9 @@
     let pkRoomMetric = 'dims';
     let roomFormPlateId = '';
     let roomFormPrefill = null;
+    let roomFormDraft = null;
     let editingRoomId = '';
+    let confirmDeleteRoomId = '';
     let selectedStation = '';
     let searchIntent = 'auto'; // 'auto' | 'work' | 'plate'
     let evalResult = null;
@@ -95,7 +97,11 @@
     let hoveredListPlateId = '';
     let userPickedWlTab = false;
     let affIntroDismissed = false;
+    let lastWasMobile = (global.innerWidth || 1200) < 900;
     try { affIntroDismissed = global.localStorage?.getItem('shenzhen-rent-atlas.v15.affIntroDismissed') === '1'; } catch {}
+    const deleteRoomBtnHtml = id => confirmDeleteRoomId === id
+      ? `<span class="nx-del-confirm"><button type="button" class="nx-del-yes" data-confirm-delete-room="${esc(id)}">确认删除</button><button type="button" class="nx-link-quiet" data-cancel-delete-room>取消</button></span>`
+      : `<button type="button" class="nx-link-quiet" style="color:var(--muted)" data-delete-room="${esc(id)}">删除</button>`;
 
     const PK_COLORS = ['#1d7a46', '#007aff', '#c4820a', '#7c4dff', '#d14933', '#14848c'];
     const HOT_PLATE_ORDER = [
@@ -551,7 +557,11 @@
           applyBtn.textContent = `查看 ${affCnt} 个保租房项目`;
         } else if (hasWork) {
           const cnt = (evalResult.eligiblePlates || []).length;
-          applyBtn.textContent = cnt > 0 ? `查看 ${cnt} 个推荐片区` : '当前 0 个符合 · 调宽条件';
+          if (evalResult.modeError) {
+            applyBtn.textContent = '查看模式兼容提示';
+          } else {
+            applyBtn.textContent = cnt > 0 ? `查看 ${cnt} 个推荐片区` : '查看筛选说明';
+          }
         } else {
           applyBtn.textContent = '完成并看全城参考';
         }
@@ -843,17 +853,43 @@
       ).join('');
 
       const modeTag = (MODE_LABEL[state.mode] || '地铁') + (state.peak ? '·早高峰' : '·平时') + ` ≤${state.limit}分`;
+      const modeName = MODE_LABEL[state.mode] || '当前方式';
+      const modeErr = evalResult.modeError || '';
+      const unreachableCnt = (evalResult.plateRows || []).filter(r => r.routeIssue === 'unreachable').length;
+      const mostlyUnreachable = !modeErr && list.length === 0 && unreachableCnt >= Math.max(10, Math.floor((atlas.plates.length || 1) * 0.65));
+
       const topTargetChips = list.slice(0, 3).map((r, idx) => {
         const shortN = String(r.plate.name || '').split('·')[0];
         return `<button type="button" class="nx-res-chip${idx === 0 ? ' is-top1' : ''}" data-pick-plate="${esc(r.plate.id)}" title="点击飞入查看 ${esc(r.plate.name)}"><i>#${idx + 1}</i><span>${esc(shortN)}</span><small>${r.fit.total}分</small></button>`;
       }).join('');
-      const bannerHtml = `<section class="nx-result-banner${resultFreshPulse ? ' is-fresh' : ''}" aria-live="polite">
-        <div class="nx-res-head">
-          <div>${list.length ? `为你找到 <strong>${list.length} 个</strong>可住片区` : `当前条件 <strong>0 个</strong>符合片区`}</div>
-          <span>${esc(modeTag)}</span>
-        </div>
-        ${topTargetChips ? `<div class="nx-res-targets">${topTargetChips}</div>` : `<div class="nx-sub-note">可点上方条件栏放宽通勤上限或预算</div>`}
-      </section>`;
+      let bannerHtml = '';
+      if (modeErr) {
+        const errCopy = modeErr === 'no-gzip-stream'
+          ? `当前浏览器不支持离线解压「${modeName}」路网（常见于 iOS 16.3 及以下），请切回地铁查看，或使用在线网页版。`
+          : `「${modeName}」路网数据加载失败，请检查网络或切回地铁查看。`;
+        bannerHtml = `<section class="nx-mode-warn" role="alert">
+          <div><strong>${esc(modeName)}模式暂不可用</strong></div>
+          <div>${esc(errCopy)}</div>
+          <div class="nx-mode-warn-acts"><button type="button" class="nx-mode-recover-btn" data-mode="rail">切回地铁</button></div>
+        </section>`;
+      } else if (mostlyUnreachable) {
+        bannerHtml = `<section class="nx-mode-warn" role="status">
+          <div><strong>「${esc(shortDest(evalResult.dest1.name))}」暂无覆盖全城的${esc(modeName)}路线</strong></div>
+          <div>全城有 ${unreachableCnt} 个片区查不到${esc(modeName)}直达或换乘方案，建议换用地铁或驾车测算。</div>
+          <div class="nx-mode-warn-acts">
+            ${state.mode !== 'rail' ? `<button type="button" class="nx-mode-recover-btn" data-mode="rail">切回地铁</button>` : ''}
+            ${state.mode !== 'drive' ? `<button type="button" class="nx-mode-recover-btn" data-mode="drive">改看驾车</button>` : ''}
+          </div>
+        </section>`;
+      } else {
+        bannerHtml = `<section class="nx-result-banner${resultFreshPulse ? ' is-fresh' : ''}" aria-live="polite">
+          <div class="nx-res-head">
+            <div>${list.length ? `为你找到 <strong>${list.length} 个</strong>可住片区` : `当前条件 <strong>0 个</strong>符合片区`}</div>
+            <span>${esc(modeTag)}</span>
+          </div>
+          ${topTargetChips ? `<div class="nx-res-targets">${topTargetChips}</div>` : `<div class="nx-sub-note">可点上方条件栏放宽通勤上限或预算</div>`}
+        </section>`;
+      }
       resultFreshPulse = false;
 
       const rowsHtml = list.length
@@ -919,7 +955,9 @@
               </div>
             </article>`;
           }).join('')}</div>`
-        : `<p class="nx-sub-note" style="padding:18px 14px">当前筛选条件下暂无符合片区，可适当放宽预算或通勤上限。</p>`;
+        : (modeErr || mostlyUnreachable
+            ? ''
+            : `<p class="nx-sub-note" style="padding:18px 14px">当前筛选条件下暂无符合片区，可适当放宽预算或通勤上限。</p>`);
 
       $('#nx-top-view').innerHTML = `
         ${bannerHtml}
@@ -1465,7 +1503,7 @@
                 <div class="nx-pk-acts" style="padding-left:23px">
                   ${rm.plateId ? `<button type="button" class="nx-link-quiet" data-pick-plate="${esc(rm.plateId)}">看片区</button>` : ''}
                   ${rm.plateId ? `<button type="button" class="nx-link-quiet" data-edit-room="${esc(rm.id)}" data-plate-id="${esc(rm.plateId)}">编辑</button>` : ''}
-                  <button type="button" class="nx-link-quiet" style="color:var(--muted)" data-delete-room="${esc(rm.id)}">删除</button>
+                  ${deleteRoomBtnHtml(rm.id)}
                 </div>
               </article>`;
             }).join('')
@@ -1811,6 +1849,7 @@
         tags.push(`<span class="nx-meta-tag${yCls}">${esc(yoyTag)}</span>`);
       }
       if (row.risks.length) tags.push(`<span class="nx-meta-tag warm">${row.risks.length}项公开提醒</span>`);
+      if (row.route?.extreme) tags.push('<span class="nx-meta-tag warm">超3小时极远通勤</span>');
 
       const dimHtml = `<div class="nx-inset-group nx-dim-grid">${engine.FIT_KEYS.map(k => {
         const d = row.fit.dimensions[k];
@@ -1824,18 +1863,27 @@
 
       const plateMicros = (pl.microIds || []).map(id => engine.microById?.get(id)).filter(Boolean);
 
-      // V1.5 五秒极速记房表单：核心 3 步（小区 + 月租 + 水电分段）5 秒即存，杂费/户型/点星评房优雅折叠
+      // V1.5 五秒极速记房表单：核心 3 步（小区 + 月租 + 水电分段）5 秒即存，杂费/户型/点星评房优雅折叠；支持草稿自动保留不丢失
       let roomFormHtml = '';
       if (roomFormPlateId === pl.id) {
         const rm = editingRoomId ? store.getRoom(editingRoomId) : null;
-        const initBase = rm?.rent || (row.estMonthly || (pl.unitPrice ? pl.unitPrice * (state.sqm || 35) : 2500));
-        const initUtilMode = rm?.utilityMode || 'civil';
-        const initType = rm?.housingType || roomFormPrefill?.housingType || '电梯小区';
-        const initUtilExtra = initUtilMode === 'commercial' ? 220 : (initUtilMode === 'custom' ? (rm?.utilityExtra || 0) : 0);
-        const initHid = (rm?.mgmtFee || 0) + (rm?.netFee || 0) + initUtilExtra + Math.round((rm?.agencyFee || 0) / 12);
-        const initTitle = rm?.title || roomFormPrefill?.title || '';
-        const initWalk = rm?.walkMin ?? roomFormPrefill?.walkMin ?? '';
-        const hasExtra = Boolean(rm && (rm.mgmtFee || rm.netFee || rm.agencyFee || rm.walkMin || rm.note || Object.values(rm.stars || {}).some(Boolean)));
+        const dr = (roomFormDraft && roomFormDraft.plateId === pl.id && roomFormDraft.roomId === (rm?.id || '')) ? roomFormDraft : null;
+        const initBase = dr ? (Number(dr.rent) || 0) : (rm?.rent || (row.estMonthly || (pl.unitPrice ? pl.unitPrice * (state.sqm || 35) : 2500)));
+        const initRentStr = dr ? dr.rent : String(rm?.rent ?? initBase);
+        const initUtilMode = dr?.utilityMode || rm?.utilityMode || 'civil';
+        const initUtilExtraNum = initUtilMode === 'commercial' ? 220 : (initUtilMode === 'custom' ? (Number(dr ? dr.utilityExtra : rm?.utilityExtra) || 0) : 0);
+        const initMgmt = Number(dr ? dr.mgmtFee : rm?.mgmtFee) || 0;
+        const initNet = Number(dr ? dr.netFee : rm?.netFee) || 0;
+        const initAgency = Number(dr ? dr.agencyFee : rm?.agencyFee) || 0;
+        const initType = dr?.housingType || rm?.housingType || roomFormPrefill?.housingType || '电梯小区';
+        const initHid = initMgmt + initNet + initUtilExtraNum + Math.round(initAgency / 12);
+        const initTitle = dr ? dr.title : (rm?.title || roomFormPrefill?.title || '');
+        const initWalk = dr ? dr.walkMin : (rm?.walkMin ?? roomFormPrefill?.walkMin ?? '');
+        const initArea = dr ? dr.areaSqm : (rm?.areaSqm ?? (state.sqm || ''));
+        const initNote = dr ? dr.note : (rm?.note || '');
+        const initFlags = dr ? (dr.redFlags || []) : (rm?.redFlags || []);
+        const initStars = dr ? (dr.stars || {}) : (rm?.stars || {});
+        const hasExtra = dr ? Boolean(dr.moreOpen) : Boolean(rm && (rm.mgmtFee || rm.netFee || rm.agencyFee || rm.walkMin || rm.note || Object.values(rm.stars || {}).some(Boolean)));
         const microTypeToLabel = { modernEstate: '电梯小区', oldEstate: '老小区', village: '城中村', apartment: '品牌公寓' };
         const microQuickHtml = !rm && plateMicros.length
           ? `<div class="nx-micro-quick">${plateMicros.slice(0, 4).map(mc => {
@@ -1844,16 +1892,16 @@
             }).join('')}</div>`
           : '';
         const initParts = [];
-        if (initUtilExtra > 0) initParts.push(`水电 +¥${initUtilExtra}`);
-        if (rm?.mgmtFee) initParts.push(`物业 +¥${rm.mgmtFee}`);
-        if (rm?.netFee) initParts.push(`网费 +¥${rm.netFee}`);
-        if (rm?.agencyFee) initParts.push(`中介摊 +¥${Math.round(rm.agencyFee / 12)}`);
+        if (initUtilExtraNum > 0) initParts.push(`水电 +¥${initUtilExtraNum}`);
+        if (initMgmt) initParts.push(`物业 +¥${initMgmt}`);
+        if (initNet) initParts.push(`网费 +¥${initNet}`);
+        if (initAgency) initParts.push(`中介摊 +¥${Math.round(initAgency / 12)}`);
         const initBreak = initHid > 0
           ? `标价 ${money(initBase)} · ${initParts.join(' · ')}（隐形 +${money(initHid)}/月）`
           : '与标价一致，零隐形杂费';
 
         const starRowsHtml = store.STAR_KEYS.map(k => {
-          const cur = rm?.stars?.[k] || 0;
+          const cur = Number(initStars?.[k]) || 0;
           const btns = [1, 2, 3, 4, 5].map(n =>
             `<button type="button" class="nx-star-dot${cur >= n ? ' is-lit' : ''}" data-star-key="${k}" data-star-val="${n}" aria-label="${esc(STAR_LABELS[k])} ${n}星">${STAR_SVG(cur >= n)}</button>`
           ).join('');
@@ -1873,7 +1921,7 @@
           </div>
           <div class="nx-field">
             <label class="nx-field-lbl" for="nx-rf-rent">标价月租(元) *</label>
-            <input id="nx-rf-rent" class="nx-input" name="rent" type="number" min="100" max="100000" step="50" required value="${rm?.rent ?? initBase}">
+            <input id="nx-rf-rent" class="nx-input" name="rent" type="number" min="100" max="100000" step="50" required value="${esc(initRentStr)}">
           </div>
           <div class="nx-field">
             <span class="nx-field-lbl">水电性质（决定隐形月成本）</span>
@@ -1886,7 +1934,7 @@
           </div>
           <label class="nx-field" data-util-custom-wrap${initUtilMode === 'custom' ? '' : ' hidden'}>
             <span class="nx-field-lbl">预计每月多花水电费(元)</span>
-            <input class="nx-input" name="utilityExtra" type="number" min="0" max="3000" value="${rm?.utilityExtra ?? 200}">
+            <input class="nx-input" name="utilityExtra" type="number" min="0" max="3000" value="${esc(dr ? dr.utilityExtra : (rm?.utilityExtra ?? 200))}">
           </label>
           <div class="nx-cost-box${initHid > 0 ? ' is-extra' : ''}" data-true-cost-preview>
             <span>真实月全成本</span><strong>${money(initBase + initHid)}/月</strong>
@@ -1895,7 +1943,7 @@
           <div class="nx-field">
             <span class="nx-field-lbl">踩雷红灯硬伤（有就轻点，没有可跳过）</span>
             <div class="nx-flag-grid">${store.RED_FLAGS.map(f => {
-              const checked = (rm?.redFlags || []).includes(f.id);
+              const checked = initFlags.includes(f.id);
               return `<label class="nx-flag-lbl${checked ? ' is-on' : ''}"><input type="checkbox" name="redFlags" value="${esc(f.id)}"${checked ? ' checked' : ''}><span>${esc(f.label)}</span></label>`;
             }).join('')}</div>
           </div>
@@ -1903,9 +1951,9 @@
             <summary><span>补充杂费、户型与 6 项实测</span><small>选填</small></summary>
             <div class="nx-room-more-body">
               <div class="nx-grid-3">
-                <label class="nx-field"><span class="nx-field-lbl">物业费(月)</span><input class="nx-input" name="mgmtFee" type="number" min="0" max="10000" value="${rm?.mgmtFee ?? 0}"></label>
-                <label class="nx-field"><span class="nx-field-lbl">网费/杂费</span><input class="nx-input" name="netFee" type="number" min="0" max="2000" value="${rm?.netFee ?? 0}"></label>
-                <label class="nx-field"><span class="nx-field-lbl">中介费(次)</span><input class="nx-input" name="agencyFee" type="number" min="0" max="50000" value="${rm?.agencyFee ?? 0}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">物业费(月)</span><input class="nx-input" name="mgmtFee" type="number" min="0" max="10000" value="${esc(dr ? dr.mgmtFee : (rm?.mgmtFee ?? 0))}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">网费/杂费</span><input class="nx-input" name="netFee" type="number" min="0" max="2000" value="${esc(dr ? dr.netFee : (rm?.netFee ?? 0))}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">中介费(次)</span><input class="nx-input" name="agencyFee" type="number" min="0" max="50000" value="${esc(dr ? dr.agencyFee : (rm?.agencyFee ?? 0))}"></label>
               </div>
               <div class="nx-field">
                 <span class="nx-field-lbl">房屋类型</span>
@@ -1915,14 +1963,14 @@
                 ).join('')}</div>
               </div>
               <div class="nx-grid-2">
-                <label class="nx-field"><span class="nx-field-lbl">实测面积(㎡)</span><input class="nx-input" name="areaSqm" type="number" min="5" max="300" value="${rm?.areaSqm ?? (state.sqm || '')}"></label>
-                <label class="nx-field"><span class="nx-field-lbl">步行到站(分)</span><input class="nx-input" name="walkMin" type="number" min="1" max="60" value="${initWalk}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">实测面积(㎡)</span><input class="nx-input" name="areaSqm" type="number" min="5" max="300" value="${esc(initArea)}"></label>
+                <label class="nx-field"><span class="nx-field-lbl">步行到站(分)</span><input class="nx-input" name="walkMin" type="number" min="1" max="60" value="${esc(initWalk)}"></label>
               </div>
               <div class="nx-field">
                 <span class="nx-field-lbl">现场 6 项打分（点星星，再点同星可取消）</span>
                 <div class="nx-star-picker">${starRowsHtml}</div>
               </div>
-              <label class="nx-field"><span class="nx-field-lbl">看房备忘</span><textarea class="nx-input" style="height:auto;padding:8px" name="note" rows="2" placeholder="例：东向早晒、房东直租押二付一、空调略旧">${esc(rm?.note || '')}</textarea></label>
+              <label class="nx-field"><span class="nx-field-lbl">看房备忘</span><textarea class="nx-input" style="height:auto;padding:8px" name="note" rows="2" placeholder="例：东向早晒、房东直租押二付一、空调略旧">${esc(initNote)}</textarea></label>
             </div>
           </details>
           <div class="nx-cta-row"><button type="submit" class="nx-btn-good">${rm ? '保存修改' : '保存这套房'}</button><button type="button" class="nx-btn-subtle" data-cancel-room-form>取消</button></div>
@@ -1946,7 +1994,7 @@
         disclosures.push(`<details class="nx-disclosure" open><summary><span>本片区看房实录 (${row.rooms.length})</span><small>去收藏与看房对比</small></summary>
           <div class="nx-disc-body">${row.rooms.map(rm => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <div><strong>${esc(rm.title)}</strong><div class="nx-sub-note">全成本 ${money(rm.trueMonthly)}/月 · ${rm.total}分</div></div>
-            <div style="display:flex;gap:8px"><button type="button" class="nx-link-quiet" data-edit-room="${esc(rm.id)}" data-plate-id="${esc(pl.id)}">编辑</button><button type="button" class="nx-link-quiet" style="color:var(--muted)" data-delete-room="${esc(rm.id)}">删除</button></div>
+            <div style="display:flex;gap:8px;align-items:center"><button type="button" class="nx-link-quiet" data-edit-room="${esc(rm.id)}" data-plate-id="${esc(pl.id)}">编辑</button>${deleteRoomBtnHtml(rm.id)}</div>
           </div>`).join('')}</div></details>`);
       }
       if (catBands.length) {
@@ -2060,6 +2108,20 @@
         : (row.estMonthly
             ? `<div class="nx-hero-score"><strong>约${money(row.estMonthly)}</strong><span>${state.sqm}㎡估月租</span></div>`
             : `<div class="nx-hero-score"><strong>${pl.unitPrice}</strong><span>元/㎡参考</span></div>`);
+      const commKpiVal = row.route
+        ? `${row.route.minutes} 分`
+        : (!evalResult.dest1
+            ? '未设上班地'
+            : row.routeIssue === 'mode-unsupported'
+              ? '暂不支持'
+              : (state.mode === 'bus' ? '暂无公交' : '暂无路线'));
+      const commKpiSub = row.route
+        ? (row.route.extreme ? `${row.route.label} · 超3小时极远距离` : row.route.label)
+        : (!evalResult.dest1
+            ? '设上班地后测算'
+            : row.routeIssue === 'mode-unsupported'
+              ? '当前浏览器不支持离线解压，请切地铁'
+              : (state.mode === 'bus' ? '无公交直达或换乘方案，可切地铁/驾车' : '当前方式暂无可达路线'));
       return `<div class="nx-detail-wrap">
         <div class="nx-detail-nav">
           ${backBtn}
@@ -2075,8 +2137,8 @@
         <div class="nx-inset-group nx-kpi-pair">
           <div class="nx-kpi-cell">
             <div class="nx-kpi-lbl"><span>${state.peak ? '上班早高峰' : '平时通勤'}</span>${lnk(navUrl, '高德')}</div>
-            <div class="nx-kpi-val">${row.route ? row.route.minutes + ' 分' : '未设上班地'}</div>
-            <div class="nx-kpi-sub">${esc(row.route?.label || '设上班地后测算')}</div>
+            <div class="nx-kpi-val">${esc(commKpiVal)}</div>
+            <div class="nx-kpi-sub">${esc(commKpiSub)}</div>
           </div>
           <div class="nx-kpi-cell">
             <div class="nx-kpi-lbl"><span>${row.estMonthly ? state.sqm + '㎡估月租' : '参考单价'}</span>${gradeTag(pl)}</div>
@@ -2098,6 +2160,35 @@
         ${roomFormHtml}
         ${disclosures.length ? `<div class="nx-disclosure-list">${disclosures.join('')}</div>` : ''}
       </div>`;
+    }
+
+    function captureRoomFormDraft() {
+      const rForm = document.querySelector('[data-room-form]');
+      if (!rForm) return;
+      const fd = new FormData(rForm);
+      const stars = {};
+      for (const k of store.STAR_KEYS) {
+        const v = fd.get('star_' + k);
+        stars[k] = v ? Number(v) : null;
+      }
+      roomFormDraft = {
+        plateId: rForm.dataset.plateId || '',
+        roomId: rForm.dataset.roomId || '',
+        title: String(fd.get('title') ?? ''),
+        rent: String(fd.get('rent') ?? ''),
+        utilityMode: String(fd.get('utilityMode') || 'civil'),
+        utilityExtra: String(fd.get('utilityExtra') ?? '200'),
+        mgmtFee: String(fd.get('mgmtFee') ?? '0'),
+        netFee: String(fd.get('netFee') ?? '0'),
+        agencyFee: String(fd.get('agencyFee') ?? '0'),
+        housingType: String(fd.get('housingType') || '电梯小区'),
+        areaSqm: String(fd.get('areaSqm') ?? ''),
+        walkMin: String(fd.get('walkMin') ?? ''),
+        redFlags: fd.getAll('redFlags').map(String),
+        stars,
+        note: String(fd.get('note') ?? ''),
+        moreOpen: Boolean(rForm.querySelector('.nx-room-more')?.open),
+      };
     }
 
     function bindRoomForm(container) {
@@ -2127,8 +2218,10 @@
           box.classList.toggle('is-extra', hid > 0);
           box.innerHTML = `<span>真实月全成本</span><strong>${money(base + hid)}/月</strong><span class="nx-sub-note" style="width:100%">${esc(breakStr)}</span>`;
         }
+        captureRoomFormDraft();
       };
 
+      rForm.querySelector('.nx-room-more')?.addEventListener('toggle', captureRoomFormDraft);
       rForm.addEventListener('click', ev => {
         const microBtn = ev.target.closest('[data-fill-micro]');
         if (microBtn) {
@@ -2145,6 +2238,7 @@
             if (hInp) hInp.value = hType;
             rForm.querySelectorAll('[data-housing-type]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.housingType === hType)));
           }
+          captureRoomFormDraft();
           return;
         }
         const utilBtn = ev.target.closest('[data-util-mode]');
@@ -2162,6 +2256,7 @@
           const tInp = rForm.querySelector('input[name="housingType"]');
           if (tInp) tInp.value = val;
           rForm.querySelectorAll('[data-housing-type]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.housingType === val)));
+          captureRoomFormDraft();
           return;
         }
         const starBtn = ev.target.closest('[data-star-key]');
@@ -2183,6 +2278,7 @@
             ro.textContent = nextVal ? `${nextVal}★` : '未评';
             ro.classList.toggle('is-set', nextVal > 0);
           }
+          captureRoomFormDraft();
         }
       });
 
@@ -2226,9 +2322,10 @@
         const estTrue = (Number(payload.rent) || 0) + (Number(payload.mgmtFee) || 0) + (Number(payload.netFee) || 0) + uExtra + Math.round((Number(payload.agencyFee) || 0) / 12);
         roomFormPlateId = '';
         roomFormPrefill = null;
+        roomFormDraft = null;
         editingRoomId = '';
         const savedRoom = store.saveRoom(payload);
-        if (savedRoom) {
+        if (savedRoom && store.isStorageOk?.() !== false) {
           const totalRooms = store.listRooms().length;
           showToast(totalRooms >= 2
             ? `已保存「${savedRoom.title}」· 全成本 ${money(estTrue)}/月 · 收藏与看房可横向对比`
@@ -2242,6 +2339,8 @@
     }
 
     function renderSheets() {
+      // 在任何刷新重写详情 DOM 前先保存未提交的看房表单草稿（防止点收藏/窗口缩放/跨标签同步清空草稿）
+      if (roomFormPlateId) captureRoomFormDraft();
       const hasSel = hasAnySelection();
       const detailHtml = hasSel ? buildDetailHtml() : '';
       const mob = isMobile();
@@ -2282,10 +2381,10 @@
     }
 
     function refresh() {
-      if ((state.mode === 'drive' || state.mode === 'bus') && typeof engine.isModeReady === 'function' && !engine.isModeReady(state.mode)) {
+      if ((state.mode === 'drive' || state.mode === 'bus') && typeof engine.isModeReady === 'function' && !engine.isModeReady(state.mode) && !engine.getModeError?.(state.mode)) {
         const targetMode = state.mode;
-        engine.ensureModeReady(targetMode).then(ok => {
-          if (ok && state.mode === targetMode) refresh();
+        engine.ensureModeReady(targetMode).then(() => {
+          if (state.mode === targetMode) refresh();
         });
       }
       evalResult = engine.evaluateAll(state, store);
@@ -2301,7 +2400,9 @@
       setListHoverPlate('');
       roomFormPlateId = '';
       roomFormPrefill = null;
+      roomFormDraft = null;
       editingRoomId = '';
+      confirmDeleteRoomId = '';
       selectedStation = '';
       showToast('');
       store.patch({
@@ -2355,8 +2456,12 @@
       hideHover();
       setListHoverPlate('');
       selectedStation = '';
-      roomFormPlateId = roomFormPlateId === plateId ? roomFormPlateId : '';
-      if (!roomFormPlateId) roomFormPrefill = null;
+      confirmDeleteRoomId = '';
+      if (roomFormPlateId && roomFormPlateId !== plateId) {
+        roomFormPlateId = '';
+        roomFormPrefill = null;
+        roomFormDraft = null;
+      }
       if (!isMobile() && sideCollapsed) sideCollapsed = false;
       if (fitCamera || isMobile()) fitIntoSafeArea(pl.bounds, true);
       state.seen.add(plateId);
@@ -2607,16 +2712,32 @@
     }
 
     document.addEventListener('keydown', ev => {
-      if (ev.key !== 'Escape') return;
-      const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
-      if (anyPopOpen) { closePopovers(); return; }
-      if (hasAnySelection()) { ev.preventDefault(); clearSelection(); return; }
-      if (state.lineFocus) { ev.preventDefault(); exitLineFocus(); }
+      if (ev.key === 'Escape') {
+        const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
+        if (anyPopOpen) { closePopovers(); return; }
+        if (confirmDeleteRoomId) { confirmDeleteRoomId = ''; renderSheets(); return; }
+        if (hasAnySelection()) { ev.preventDefault(); clearSelection(); return; }
+        if (state.lineFocus) { ev.preventDefault(); exitLineFocus(); }
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        const target = ev.target;
+        const tag = String(target?.tagName || '').toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') return;
+        const roleBtn = target?.closest?.('[role="button"]');
+        if (!roleBtn) return;
+        ev.preventDefault();
+        roleBtn.click();
+      }
     });
 
     document.body.addEventListener('click', ev => {
       if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,[data-change-work],[data-prompt-work]')) closePopovers();
-      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
+      if (confirmDeleteRoomId && !ev.target.closest('[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room]')) {
+        confirmDeleteRoomId = '';
+        renderSheets();
+      }
+      const el = ev.target.closest('[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
@@ -2753,6 +2874,7 @@
         });
       };
       if (d.openRoomForm) {
+        if (roomFormPlateId !== d.openRoomForm || editingRoomId) roomFormDraft = null;
         roomFormPlateId = d.openRoomForm;
         editingRoomId = '';
         roomFormPrefill = d.prefillTitle ? { title: d.prefillTitle + ' ', walkMin: d.prefillWalk || '' } : null;
@@ -2761,9 +2883,25 @@
         focusRoomForm();
         return;
       }
-      if ('cancelRoomForm' in d) { roomFormPlateId = ''; roomFormPrefill = null; editingRoomId = ''; renderSheets(); return; }
-      if (d.editRoom) { editingRoomId = d.editRoom; roomFormPlateId = d.plateId || state.selectedPlateId; if (roomFormPlateId) selectPlate(roomFormPlateId, false); else renderSheets(); focusRoomForm(); return; }
-      if (d.deleteRoom) { if (editingRoomId === d.deleteRoom) { editingRoomId = ''; roomFormPlateId = ''; } store.deleteRoom(d.deleteRoom); return; }
+      if ('cancelRoomForm' in d) { roomFormPlateId = ''; roomFormPrefill = null; roomFormDraft = null; editingRoomId = ''; renderSheets(); return; }
+      if (d.editRoom) {
+        if (editingRoomId !== d.editRoom) roomFormDraft = null;
+        editingRoomId = d.editRoom;
+        roomFormPlateId = d.plateId || state.selectedPlateId;
+        if (roomFormPlateId) selectPlate(roomFormPlateId, false);
+        else renderSheets();
+        focusRoomForm();
+        return;
+      }
+      if (d.deleteRoom) { confirmDeleteRoomId = d.deleteRoom; renderSheets(); return; }
+      if ('cancelDeleteRoom' in d) { confirmDeleteRoomId = ''; renderSheets(); return; }
+      if (d.confirmDeleteRoom) {
+        const rid = d.confirmDeleteRoom;
+        confirmDeleteRoomId = '';
+        if (editingRoomId === rid) { editingRoomId = ''; roomFormPlateId = ''; roomFormDraft = null; }
+        store.deleteRoom(rid);
+        return;
+      }
       if (d.wlTab) { userPickedWlTab = true; store.patch({ wlTab: d.wlTab, status: '' }); return; }
       if (d.pkRoomMetric) { pkRoomMetric = d.pkRoomMetric; renderPkView(); return; }
       if (d.copyPk) { copyPkSummary(d.copyPk); return; }
@@ -2771,6 +2909,7 @@
       if ('pkAddRoom' in d) {
         const pid = d.pkAddRoom || evalResult.topPlates?.[0]?.plate.id || atlas.plates[0]?.id;
         if (pid) {
+          if (roomFormPlateId !== pid || editingRoomId) roomFormDraft = null;
           roomFormPlateId = pid;
           editingRoomId = '';
           roomFormPrefill = null;
@@ -2794,7 +2933,13 @@
 
         const subParts = [`${pl.district}·${pl.streetName}`];
         if (r.estMonthly) subParts.push(`单价 ${pl.unitPrice}元/㎡ × ${state.sqm}㎡`);
-        if (r.route) subParts.push(`${state.peak ? '上班早高峰' : '平时通勤'} ${r.route.minutes}分 (${r.route.label})`);
+        if (r.route) {
+          subParts.push(`${state.peak ? '上班早高峰' : '平时通勤'} ${r.route.minutes}分 (${r.route.label})${r.route.extreme ? ' · 极远' : ''}`);
+        } else if (evalResult.dest1) {
+          subParts.push(r.routeIssue === 'mode-unsupported'
+            ? '当前浏览器不支持该模式离线解压'
+            : (state.mode === 'bus' ? '暂无公交路线' : '暂无可达路线'));
+        }
         const yoyStr = fmtTrendBadge(r.trend?.yoy, 'yoy', true);
         if (yoyStr) subParts.push(yoyStr);
         if (r.density != null) subParts.push(`密度 ${(r.density / 10000).toFixed(2)}万/km²`);
@@ -2951,7 +3096,18 @@
     let resizeTimer = 0;
     global.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => { if (evalResult) refresh(); }, 100);
+      resizeTimer = setTimeout(() => {
+        if (!evalResult) return;
+        const nowMob = isMobile();
+        const breakpointChanged = nowMob !== lastWasMobile;
+        lastWasMobile = nowMob;
+        // 正在填写看房表单且未跨越桌面/手机断点时，仅重绘地图，不打断输入光标；跨断点时也会通过 roomFormDraft 无损恢复草稿
+        if (!breakpointChanged && document.querySelector('[data-room-form]')) {
+          renderMapNow();
+          return;
+        }
+        refresh();
+      }, 100);
     });
 
     if (typeof ResizeObserver === 'function') {

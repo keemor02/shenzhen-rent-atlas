@@ -380,9 +380,85 @@ test('Built index.html & dist/index.html obey subtraction, strict compliance (ze
   assert.match(read('app/next/next-map.js'), /reuseGeo/, 'next-map.js should keep static .v3-geo DOM persistent across pan/zoom settles');
   assert.match(read('app/next/next-map.js'), /labelScaleFor/, 'next-map.js should smoothly enlarge map typography as user zooms into neighborhoods');
 
+  assert.match(ui, /captureRoomFormDraft/, 'Task B: next-ui.js must capture and preserve room-form drafts across refreshes and resize');
+  assert.match(ui, /data-confirm-delete-room/, 'Task B: room deletion must require explicit two-step inline confirmation');
+  assert.match(ui, /closest\?\.\('\[role="button"\]'\)/, 'Task B: keyboard Enter/Space must activate [role="button"] rows and map elements');
+  assert.match(ui, /evalResult\.modeError/, 'Task B: next-ui.js must surface explicit modeError guidance instead of silent empty results');
+  assert.match(read('app/next/next-map.js'), /无公交/, 'Task B: map pill must distinguish unreachable bus routes instead of mislabeling 超上限');
+
   const dynamicIds = new Set(['nx-btn-export', 'nx-input-import']);
   for (const m of ui.matchAll(/\$\('#([\w-]+)'\)|getElementById\('([\w-]+)'\)/g)) {
     const id = m[1] || m[2];
     if (!dynamicIds.has(id)) assert.ok(htmlIds.has(id), `Missing DOM id #${id} in app/next/template.html`);
   }
+});
+
+test('Task B store resilience: storage write-failure honesty, corrupt cache warning, bad JSON import guard & multi-tab sync preserving seen', () => {
+  // 1. Storage write failure (e.g., iOS private browsing / QuotaExceededError) must surface explicit failure status
+  const failCtx = vm.createContext({
+    window: {},
+    localStorage: {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError'); },
+    },
+  });
+  failCtx.window = failCtx;
+  vm.runInContext(read('app/store.js'), failCtx);
+  const failStore = failCtx.createV3Store(() => {});
+  failStore.saveRoom({ plateId: 'p-liuxian', plateName: '留仙洞', title: '测试房源 101', rent: 3000 });
+  assert.equal(failStore.isStorageOk(), false, 'Store must report storageOk=false when localStorage.setItem throws');
+  assert.match(failStore.state.status, /写入失败/, 'saveRoom must warn explicitly when storage write fails');
+  assert.doesNotMatch(failStore.state.status, /^已记录看房卡片/, 'saveRoom must never falsely claim persistence on write error');
+  failStore.toggleSave('p-liuxian', '留仙洞片区');
+  assert.match(failStore.state.status, /写入失败/, 'toggleSave must warn explicitly when storage write fails');
+
+  // 2. Corrupt cache on boot & invalid JSON import must not crash or erase existing data
+  const corruptStore = bootNext({
+    'shenzhen-rent-atlas.rooms.v1': '{broken json',
+  }).store;
+  assert.ok(corruptStore.getLoadWarnings().length >= 1, 'Corrupt localStorage JSON must be recorded in loadWarnings');
+  assert.match(corruptStore.state.status, /损坏/, 'Corrupt localStorage JSON must surface a warning status on boot');
+  corruptStore.toggleSave('p-liuxian', '留仙洞片区');
+  assert.throws(() => corruptStore.importBackup('{not-valid-json'), /有效的 JSON/, 'Corrupt import file must throw clear Chinese error');
+  assert.equal(corruptStore.isSaved('p-liuxian'), true, 'Failed import must never corrupt existing saved entries');
+
+  // 3. Multi-tab storage sync must merge rooms, journal AND union seen traces without overwriting either tab
+  const shared = new Map();
+  const listenersA = [];
+  const makeTabCtx = (listeners) => {
+    const c = vm.createContext({
+      window: {},
+      addEventListener: (ev, fn) => { if (ev === 'storage') listeners.push(fn); },
+      localStorage: {
+        getItem: k => shared.get(k) ?? null,
+        setItem: (k, v) => shared.set(k, String(v)),
+      },
+    });
+    c.window = c;
+    vm.runInContext(read('app/store.js'), c);
+    return c;
+  };
+  let tabAChanges = 0;
+  const tabA = makeTabCtx(listenersA).createV3Store(() => { tabAChanges++; });
+  const tabB = makeTabCtx([]).createV3Store(() => {});
+
+  // Tab A explores p-liuxian; Tab B explores p-pingzhou, stars p-pingzhou & saves a room
+  tabA.state.seen.add('p-liuxian');
+  tabA.saveSession();
+  tabB.state.seen.add('p-pingzhou');
+  tabB.saveSession();
+  tabB.toggleSave('p-pingzhou', '坪洲片区');
+  tabB.saveRoom({ plateId: 'p-pingzhou', plateName: '坪洲', title: '跨标签实测房 602', rent: 2600 });
+
+  // Fire storage events on Tab A
+  for (const fn of listenersA) {
+    fn({ key: 'shenzhen-rent-atlas.journal.v1' });
+    fn({ key: 'shenzhen-rent-atlas.rooms.v1' });
+    fn({ key: 'shenzhen-rent-atlas.v3.session' });
+  }
+  assert.ok(tabAChanges >= 3, 'Tab A should react to cross-tab storage events');
+  assert.equal(tabA.isSaved('p-pingzhou'), true, 'Tab A should receive bookmark saved in Tab B');
+  assert.equal(tabA.listRooms().some(r => r.title === '跨标签实测房 602'), true, 'Tab A should receive room saved in Tab B');
+  assert.equal(tabA.state.seen.has('p-liuxian'), true, 'Tab A must keep its own explored seen trace');
+  assert.equal(tabA.state.seen.has('p-pingzhou'), true, 'Tab A must merge Tab B explored seen trace');
 });

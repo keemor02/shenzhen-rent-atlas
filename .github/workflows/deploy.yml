@@ -44,7 +44,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload GitHub Pages artifact
-        if: ${{ vars.DISABLE_GH_PAGES != 'true' }}
+        if: ${{ vars.DISABLE_GH_PAGES != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
@@ -52,7 +52,7 @@ jobs:
   deploy:
     name: Publish to GitHub Pages
     needs: build
-    if: ${{ vars.DISABLE_GH_PAGES != 'true' }}
+    if: ${{ vars.DISABLE_GH_PAGES != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
