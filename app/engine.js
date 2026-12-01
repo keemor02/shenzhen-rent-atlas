@@ -53,6 +53,11 @@
   }
 
   async function gunzipBase64ToBytes(b64) {
+    if (typeof global.DecompressionStream !== 'function' || typeof global.Response !== 'function') {
+      const err = new Error('no-gzip-stream');
+      err.code = 'no-gzip-stream';
+      throw err;
+    }
     const bin = atob(b64);
     const u8 = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
@@ -76,20 +81,37 @@
     }
 
     const pendingLoads = new Map();
+    const modeErrors = new Map();
     function isModeReady(mode) {
       if (mode === 'drive') return Boolean(travel?.driving?.durations);
       if (mode === 'bus') return Boolean(travel?.bus?.stops);
       return true;
     }
+    function needsGzipStream(mode) {
+      if (mode === 'drive') return Boolean(travel?.driving?.packed?.gz && !travel?.driving?.chunk);
+      if (mode === 'bus') return Boolean(travel?.bus?.gz && !travel?.bus?.chunk);
+      return false;
+    }
+    function getModeError(mode) {
+      if (isModeReady(mode)) return '';
+      if (modeErrors.has(mode)) return modeErrors.get(mode);
+      if (needsGzipStream(mode) && (typeof global.DecompressionStream !== 'function' || typeof global.Response !== 'function')) {
+        return 'no-gzip-stream';
+      }
+      return '';
+    }
     function ensureModeReady(mode) {
-      if (isModeReady(mode)) return Promise.resolve(true);
+      if (isModeReady(mode)) {
+        modeErrors.delete(mode);
+        return Promise.resolve(true);
+      }
       if (pendingLoads.has(mode)) return pendingLoads.get(mode);
       const task = (async () => {
         try {
           if (mode === 'drive') {
             if (travel?.driving?.chunk && typeof global.fetch === 'function') {
               const res = await global.fetch(travel.driving.chunk);
-              if (!res.ok) return false;
+              if (!res.ok) { modeErrors.set(mode, 'load-failed'); return false; }
               const data = await res.json();
               if (data?.packed) {
                 if (data.packed.gz) {
@@ -106,7 +128,10 @@
                 delete data.packed;
               }
               travel.driving = data;
-              return Boolean(travel.driving?.durations);
+              const ok = Boolean(travel.driving?.durations);
+              if (ok) modeErrors.delete(mode);
+              else modeErrors.set(mode, 'load-failed');
+              return ok;
             }
             if (travel?.driving?.packed?.gz) {
               const pk = travel.driving.packed;
@@ -117,31 +142,42 @@
               travel.driving.durations = unpackMatrixBytes(d1, pk.n);
               travel.driving.distances = unpackMatrixBytes(d2, pk.n);
               delete travel.driving.packed;
+              modeErrors.delete(mode);
               return true;
             }
           }
           if (mode === 'bus') {
             if (travel?.bus?.chunk && typeof global.fetch === 'function') {
               const res = await global.fetch(travel.bus.chunk);
-              if (!res.ok) return false;
+              if (!res.ok) { modeErrors.set(mode, 'load-failed'); return false; }
               travel.bus = await res.json();
               busCache.clear();
-              return Boolean(travel.bus?.stops);
+              const ok = Boolean(travel.bus?.stops);
+              if (ok) modeErrors.delete(mode);
+              else modeErrors.set(mode, 'load-failed');
+              return ok;
             }
             if (travel?.bus?.gz) {
               const bytes = await gunzipBase64ToBytes(travel.bus.gz);
               const json = new global.TextDecoder('utf-8').decode(bytes);
               travel.bus = JSON.parse(json);
               busCache.clear();
-              return Boolean(travel.bus?.stops);
+              const ok = Boolean(travel.bus?.stops);
+              if (ok) modeErrors.delete(mode);
+              else modeErrors.set(mode, 'load-failed');
+              return ok;
             }
           }
-        } catch {
+        } catch (err) {
+          modeErrors.set(mode, err?.code === 'no-gzip-stream' ? 'no-gzip-stream' : 'load-failed');
           return false;
         } finally {
           pendingLoads.delete(mode);
         }
-        return isModeReady(mode);
+        const ok = isModeReady(mode);
+        if (ok) modeErrors.delete(mode);
+        else if (!modeErrors.has(mode)) modeErrors.set(mode, 'load-failed');
+        return ok;
       })();
       pendingLoads.set(mode, task);
       return task;
@@ -252,15 +288,22 @@
     // 任意起点 -> 任意目的地（地标/商圈/小区/公交/地铁）的真实门到门通勤估时（支持平峰 / 早高峰切换）
     function routeToDest(originId, originCoord, originStation, destObj, opt) {
       if (!destObj || !validCoord(originCoord) || !validCoord(destObj.coord)) return null;
+      if (getModeError(opt.mode)) return null;
       const { node: from, station: fromRail } = getOriginNodes(originId, originCoord, originStation);
       const toNode = nodes.get(destObj.name) || nearestNode(destObj.coord);
       const distDirect = meter(originCoord, destObj.coord);
       const walkDirect = walk(distDirect);
       const isPeak = opt.peak === true;
+      const crossesWater = (from.name === '企鹅岛') !== (destObj.name === '企鹅岛');
+      const directWalk = () => {
+        const mins = Math.max(3, walkDirect);
+        return { minutes: mins, walk: mins, legs: [], label: '直接步行', same: true, peak: isPeak, peakExtra: 0, peakDetail: '' };
+      };
+      const markExtreme = rt => (rt && rt.minutes > 180 ? { ...rt, extreme: true } : rt);
 
-      // 距离在 1.1km 内直接步行最快（不受高峰堵车影响）
-      if (distDirect <= 1100) {
-        return { minutes: Math.max(3, walkDirect), walk: Math.max(3, walkDirect), legs: [], label: '直接步行', same: true, peak: isPeak, peakExtra: 0, peakDetail: '' };
+      // 距离在 1.1km 内（且不跨大铲湾海面）直接步行最快（不受高峰堵车影响）
+      if (!crossesWater && distDirect <= 1100) {
+        return directWalk();
       }
 
       const a = Math.max(opt.access, walk(meter(originCoord, from.coord)));
@@ -297,13 +340,15 @@
           if (exitQ >= 3) reasons.push(`${destRail.name}站出站高峰`);
           peakDetail = `早高峰估算 +${peakExtra}分（${reasons.join('·') || '早高峰进出站缓冲'}）`;
         }
-        return {
+        const candidate = {
           ...r, walk: w, minutes: r.minutes + w + peakExtra,
           peak: isPeak, peakExtra, peakDetail,
           origin: fromIsland ? from.name : fromRail.name,
           terminal: destRail.name,
           label: r.sameStation ? '同站步行' : r.legs.map(l => Object.hasOwn(timing.lines, l.line) ? l.line + '号线' : l.line).join('→'),
         };
+        if (!crossesWater && distDirect <= 3500 && walkDirect < candidate.minutes) return directWalk();
+        return markExtreme(candidate);
       }
 
       if (opt.mode === 'drive') {
@@ -320,11 +365,11 @@
           peakExtra = Math.max(4, peakDrive - baseDrive);
           peakDetail = `早高峰估算 +${peakExtra}分（${inbound ? '进核心办公区潮汐拥堵' : '早高峰常规路况'}，点高德可核实测）`;
         }
-        return {
+        return markExtreme({
           minutes: baseDrive + a + eNode + peakExtra, seconds: sec, meters: dist, walk: a + eNode,
           legs: [], peak: isPeak, peakExtra, peakDetail,
           label: `${isPeak ? '早高峰驾车' : '驾车'} ${(dist / 1000).toFixed(1)}km`,
-        };
+        });
       }
 
       // Bus
@@ -345,7 +390,8 @@
         const peakDetail = isPeak ? `早高峰估算 +${peakExtra}分（路面拥堵与候车缓冲）` : '';
         return [{ ...r, ride, wait, walk: w, minutes: ride + wait + w + peakExtra, peak: isPeak, peakExtra, peakDetail, label: r.legs.map(l => l.line).join('→') }];
       }).sort((x, y) => x.minutes - y.minutes)[0];
-      return best || null;
+      if (best && !crossesWater && distDirect <= 3500 && walkDirect < best.minutes) return directWalk();
+      return markExtreme(best || null);
     }
 
     function nearbyFacilities(coord, category = '') {
@@ -624,7 +670,7 @@
       return bound(Math.round(base));
     }
 
-    function assessFit(row, state, plateRooms = []) {
+    function assessFit(row, state, plateRooms = [], hasWork = false) {
       const nw = normalizedWeights(state.weights);
       const pl = row.plate;
       const entry = row.entry;
@@ -632,13 +678,18 @@
       const lines = pl.lines || [];
       const facCats = new Set(pl.facCats || []);
 
-      // 1. 通勤便利分（设目的地后按真实路网精确计分；未设时按地铁线路覆盖诚实预估）
+      // 1. 通勤便利分（设目的地后按真实路网精确计分；无路线/模式不支持时诚实标 0 分；未设时按地铁覆盖预估）
       if (row.route) {
         const sc = commuteScoreFor(row.route.minutes, state.limit, lines.length, row.route2, state.limit2);
         let why = `${row.route.minutes}分${state.peak ? '(早高峰)' : ''} / 上限${state.limit}分`;
         if (lines.length >= 2) why += ` · ${lines.length}线换乘+4`;
         if (state.work2 && state.limit2 > 0 && row.route2) why += ` · 备选地${row.route2.minutes}分`;
         dims.commute = { value: `${row.route.minutes}分`, why, score: sc, estimated: false, verified: false };
+      } else if (hasWork) {
+        const why = row.routeIssue === 'mode-unsupported'
+          ? '当前浏览器暂不支持该模式离线解压'
+          : (state.mode === 'bus' ? '暂无公交路线（可切地铁或驾车）' : '暂无可达路线');
+        dims.commute = { value: '无路线', why, score: 0, estimated: false, verified: false };
       } else {
         const estSc = lines.length >= 3 ? 84 : lines.length === 2 ? 76 : lines.length === 1 ? 66 : 44;
         const why = lines.length ? `预估 · ${lines.length}条地铁覆盖（设工作地后精准算分）` : '预估 · 暂无地铁直达（设工作地后精准算分）';
@@ -647,7 +698,7 @@
 
       // 2. 租金性价比分（预算比对 / 全城单价性价比 + 市场捡漏/暴涨修正；非必要高溢价由 premiumPenalty 单独扣减不重复计）
       const stdSqm = state.sqm > 0 ? state.sqm : (state.room === '2' ? 60 : state.room === '3' ? 85 : 35);
-      const estMonthly = row.estMonthly || (pl.unitPrice ? Math.round(pl.unitPrice * stdSqm) : null);
+      const estMonthly = row.estMonthly || (pl.unitPrice ? Math.round(pl.unitPrice * stdSqm) : (row.rent ? row.rent.low : null));
       let rentSc = 62;
       let rentWhy = '';
       if (state.budget > 0 && estMonthly) {
@@ -957,10 +1008,18 @@
         return alerts.sort((a, b) => b.priority - a.priority);
       };
 
+      const modeError = getModeError(state.mode);
+
       for (const pl of atlas.plates) {
         const entry = store.getEntry(pl.id);
         const route = dest1 ? routeToDest(pl.id, pl.coord, pl.station, dest1, state) : null;
         const route2 = dest2 ? routeToDest(pl.id, pl.coord, pl.station, dest2, state) : null;
+        let routeIssue = '';
+        if (dest1) {
+          if (modeError) routeIssue = 'mode-unsupported';
+          else if (!route) routeIssue = 'unreachable';
+          else if (route.minutes > 180) routeIssue = 'extreme';
+        }
 
         const childRows = pl.placeIds.map(id => placeRowById.get(id)).filter(Boolean);
         const allMemberRows = pl.allMemberIds.map(id => placeRowById.get(id)).filter(Boolean);
@@ -996,13 +1055,23 @@
 
         // Exclusions
         const exclusions = [];
-        if (dest1 && (!route || route.minutes > state.limit)) exclusions.push('通勤超上限');
-        if (dest2 && state.limit2 > 0 && (!route2 || route2.minutes > state.limit2)) exclusions.push('备选通勤超上限');
+        if (dest1) {
+          if (routeIssue === 'mode-unsupported') exclusions.push('暂不支持该模式');
+          else if (!route) exclusions.push(state.mode === 'bus' ? '暂无公交路线' : '暂无可达路线');
+          else if (route.minutes > state.limit) exclusions.push('通勤超上限');
+        }
+        if (dest2 && state.limit2 > 0) {
+          if (modeError) exclusions.push('备选暂不支持该模式');
+          else if (!route2) exclusions.push(state.mode === 'bus' ? '备选暂无公交路线' : '备选暂无可达路线');
+          else if (route2.minutes > state.limit2) exclusions.push('备选通勤超上限');
+        }
         const stdSqm = state.sqm > 0 ? state.sqm : (state.room === '2' ? 60 : state.room === '3' ? 85 : 35);
         const estMonthly = state.sqm > 0 && pl.unitPrice ? Math.round(pl.unitPrice * state.sqm) : null;
         if (state.budget > 0) {
-          const checkLow = estMonthly != null ? estMonthly : (rentInfo.best ? rentInfo.best.low : (pl.unitPrice ? pl.unitPrice * stdSqm * 0.85 : null));
-          if (checkLow != null && checkLow > state.budget) exclusions.push('超预算');
+          const budgetMonthly = estMonthly != null
+            ? estMonthly
+            : (pl.unitPrice ? Math.round(pl.unitPrice * stdSqm) : (rentInfo.best ? rentInfo.best.low : null));
+          if (budgetMonthly != null && budgetMonthly > state.budget) exclusions.push('超预算');
         }
         if (state.housingTypes.length < 4 && allTypes.length > 0 && !allTypes.some(t => state.housingTypes.includes(t))) {
           exclusions.push('房型不符');
@@ -1011,7 +1080,7 @@
         if (state.oppOnly && arbStatus !== 'opportunity' && arbStatus !== 'watch') exclusions.push('无议价线索');
 
         plateRows.push({
-          plate: pl, entry, route, route2, estMonthly,
+          plate: pl, entry, route, route2, routeIssue, estMonthly,
           density: pl.streetDensity ?? districtDensityByName.get(pl.district) ?? null,
           densityScope: pl.streetDensity != null ? 'street' : 'district',
           alerts: buildMajorAlerts(pl, trend, evs),
@@ -1055,7 +1124,7 @@
       }
 
       for (const row of plateRows) {
-        row.fit = assessFit(row, state, roomsByPlate.get(row.plate.id) || []);
+        row.fit = assessFit(row, state, roomsByPlate.get(row.plate.id) || [], Boolean(dest1));
       }
 
       const plateRowById = new Map(plateRows.map(r => [r.plate.id, r]));
@@ -1111,7 +1180,7 @@
       }
 
       return {
-        dest1, dest2, hasWork: Boolean(dest1), refRow,
+        dest1, dest2, hasWork: Boolean(dest1), modeError, refRow,
         plateRows, plateRowById, placeRowById,
         affordableRows, affRowById,
         eligiblePlates, topPlates, topRankById, scoredRooms,
@@ -1164,7 +1233,7 @@
     return {
       nodes, hubNodes, QUICK_DESTS, ALIASES, GRAIN_LABELS, FIT_NAMES, FIT_KEYS,
       resolveDestination, searchDestinations, nearbyFacilities, evaluateAll, landmarkAura, discoverNext,
-      scoreRoom, normalizedWeights, isModeReady, ensureModeReady,
+      scoreRoom, normalizedWeights, isModeReady, ensureModeReady, getModeError,
       plateById, placeById, landmarkById, eventById, policyById, facById, riskById, affById,
       microById, noiseById,
     };

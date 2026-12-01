@@ -222,12 +222,18 @@ function readOptionalJson(rel) {
   }
 }
 
+function deterministicGzip(buf) {
+  const gz = zlib.gzipSync(buf, { level: 9 });
+  if (gz.length >= 10) gz[9] = 3; // 固定 RFC 1952 OS 字节为 Unix(3)，保证跨平台一致
+  return gz;
+}
+
 function collectMeta(webHtml, versionHash) {
   const atlas = readOptionalJson('data/atlas-v3.json');
   const base = readOptionalJson('data/base.json');
   const aff = readOptionalJson('sources/v3/affordable-housing.json');
   const buf = Buffer.from(webHtml, 'utf8');
-  const gz = zlib.gzipSync(buf, { level: 9 });
+  const gz = deterministicGzip(buf);
   const projects = aff?.projects || atlas?.affordableProjects || [];
   return {
     name: 'shenzhen-rent-atlas',
@@ -313,6 +319,7 @@ if (require.main === module) {
 
 module.exports = {
   ICON_SVG,
+  deterministicGzip,
   buildManifest,
   buildServiceWorker,
   buildHeadersFile,

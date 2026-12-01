@@ -28,7 +28,7 @@
       "plates": [
         { "id": "p-liuxian", "name": "留仙洞", "anchor": "留仙洞", "unitAdj": 1.06, "tag": "总部基地+创智云城保租房核心" },
         { "id": "p-xilicenter", "name": "西丽中心", "anchor": "西丽", "unitAdj": 0.96, "tag": "5/7号线交汇·官龙/茶光性价比带" },
-        { "id": "p-baimang", "name": "白芒·西丽北", "anchor": "茶光", "coord": [113.939, 22.613], "unitAdj": 0.78, "tag": "西丽水库北侧低密度村落" }
+        { "id": "p-baimang", "name": "白芒·西丽北", "anchor": "百旺", "coord": [113.939, 22.613], "unitAdj": 0.78, "tag": "西丽水库北侧低密度村落" }
       ]
     },
     {

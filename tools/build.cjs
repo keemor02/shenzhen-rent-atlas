@@ -30,8 +30,14 @@ function packMatrix(matrix) {
   return packMatrixBuf(matrix).toString('base64');
 }
 
+function deterministicGzip(buf) {
+  const gz = zlib.gzipSync(buf, { level: 9 });
+  if (gz.length >= 10) gz[9] = 3; // 固定 RFC 1952 OS 字节为 Unix(3)，保证 Windows / Linux 构建字节完全一致
+  return gz;
+}
+
 function gzipBase64(buf) {
-  return zlib.gzipSync(buf, { level: 9 }).toString('base64');
+  return deterministicGzip(buf).toString('base64');
 }
 
 const COMMERCIAL_URL_RE = /(?:58\.com|anjuke\.com|fang\.com|ke\.com|lianjia\.com|ziroom\.com|leyoujia\.com|inboyu\.com|5i5j\.com)/i;
@@ -141,4 +147,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { packMatrix, inlinePayload, assemble, buildSingle };
+module.exports = { packMatrix, deterministicGzip, gzipBase64, inlinePayload, assemble, buildSingle };

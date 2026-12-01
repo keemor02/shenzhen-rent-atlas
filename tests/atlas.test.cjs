@@ -499,3 +499,144 @@ test('V6 check: all static DOM IDs exist in flagship index.html & legacy templat
     if (!legacyDynamicIds.has(id)) assert.ok(legacyIds.has(id), `Missing DOM id #${id} in legacy app/template.html`);
   }
 });
+
+test('Task A: plate anchors health check, direct-walk shortcut, routeIssue taxonomy, budget parity, modeError & deterministic gzip', async () => {
+  const distM = (a, b) => Math.hypot((a[0] - b[0]) * 102700, (a[1] - b[1]) * 110850);
+  const stCoord = new Map(atlas.stations.map(s => [s[0], s[3]]));
+
+  // 1. All 117 plates must not be anchored to a far station when a much closer metro station exists
+  const badAnchors = [];
+  for (const pl of atlas.plates) {
+    if (!pl.station || !stCoord.has(pl.station)) continue;
+    const dAnchor = distM(pl.coord, stCoord.get(pl.station));
+    let bestName = '', bestDist = Infinity;
+    for (const [nm, coord] of stCoord) {
+      const d = distM(pl.coord, coord);
+      if (d < bestDist) { bestDist = d; bestName = nm; }
+    }
+    if (dAnchor > 1800 && bestDist < dAnchor - 800) {
+      badAnchors.push(`${pl.id}(${pl.name}): anchor ${pl.station}=${Math.round(dAnchor)}m vs ${bestName}=${Math.round(bestDist)}m`);
+    }
+  }
+  assert.deepEqual(badAnchors, [], `Found mis-anchored plates: ${badAnchors.join('; ')}`);
+
+  const { store, engine } = bootV3();
+  const bmPlate = engine.plateById.get('p-baimang');
+  assert.equal(bmPlate.station, '百旺', '白芒·西丽北 must anchor to 百旺站');
+
+  store.state.work = '科兴科学园';
+  store.state.mode = 'rail';
+  store.state.limit = 50;
+  store.state.sqm = 35;
+  store.state.peak = false;
+  const resOff = engine.evaluateAll(store.state, store);
+  store.state.peak = true;
+  const resPeak = engine.evaluateAll(store.state, store);
+
+  const bmOff = resOff.plateRowById.get('p-baimang');
+  const bmPeak = resPeak.plateRowById.get('p-baimang');
+  assert.ok(bmOff.route && bmOff.route.minutes <= 45, `白芒 off-peak rail to 科兴 should be <=45m, got ${bmOff.route?.minutes}`);
+  assert.ok(bmPeak.route && bmPeak.route.minutes <= 50, `白芒 peak rail to 科兴 should be <=50m, got ${bmPeak.route?.minutes}`);
+  assert.equal(bmPeak.routeIssue, '');
+
+  // 2. Direct walk shortcut when faster (1.1km..3.5km land trip), and extreme route tagging (>180 min)
+  const gxy = resPeak.plateRowById.get('p-gaoxinyuan');
+  assert.equal(gxy.route.label, '直接步行', '高新园·科兴 (~1.2km) should take direct walk when faster than peak rail');
+  assert.equal(gxy.route.legs.length, 0);
+  assert.equal(gxy.route.same, true);
+  assert.equal(gxy.route.peakExtra, 0);
+
+  const nanao = resPeak.plateRows.find(r => r.plate.name.includes('南澳'));
+  assert.ok(nanao.route && nanao.route.minutes > 180, '南澳->科兴 rail should remain honestly >180 min');
+  assert.equal(nanao.route.extreme, true);
+  assert.equal(nanao.routeIssue, 'extreme');
+
+  // 3. Unreachable bus route (e.g. bus -> 企鹅岛) must report routeIssue='unreachable' & honest exclusions/commute dim, never walk across sea
+  store.state.work = '企鹅岛';
+  store.state.mode = 'bus';
+  const resPgBus = engine.evaluateAll(store.state, store);
+  assert.equal(resPgBus.modeError, '');
+  const bzPg = resPgBus.plateRowById.get('p-baozhong');
+  assert.equal(bzPg.route, null, '宝安中心 must not falsely walk across Dachan Bay water to 企鹅岛');
+  assert.equal(bzPg.routeIssue, 'unreachable');
+  assert.ok(bzPg.exclusions.includes('暂无公交路线'), 'Unreachable bus plate should exclude as 暂无公交路线');
+  assert.ok(!bzPg.exclusions.includes('通勤超上限'), 'Unreachable bus plate must not be mislabeled as 通勤超上限');
+  assert.equal(bzPg.fit.dimensions.commute.value, '无路线');
+  assert.equal(bzPg.fit.dimensions.commute.score, 0);
+  assert.match(bzPg.fit.dimensions.commute.why, /暂无公交路线/);
+  assert.doesNotMatch(bzPg.fit.dimensions.commute.why, /设工作地后/);
+
+  // 4. Budget filter & rent scoring parity when sqm === 0 (按单价)
+  store.state.work = '';
+  store.state.mode = 'rail';
+  for (const room of ['1', '2', '3']) {
+    store.state.room = room;
+    store.state.sqm = 0;
+    store.state.budget = 1500;
+    const ev = engine.evaluateAll(store.state, store);
+    const contradict = ev.eligiblePlates.filter(r => /超预算/.test(r.fit.dimensions.rent.why));
+    assert.equal(contradict.length, 0, `room=${room} sqm=0 budget=1500 must have 0 eligible plates claiming 超预算`);
+  }
+
+  // 5. Missing DecompressionStream (legacy iOS <=16.3 offline single-file) exposes modeError='no-gzip-stream' & routeIssue='mode-unsupported'
+  const html = read('index.html');
+  const jMatch = html.match(/<script type="application\/json" id="journey-data">([\s\S]*?)<\/script>/);
+  const packedTravel = JSON.parse(jMatch[1]);
+  const oldCtx = vm.createContext({
+    window: {}, atob, TextDecoder,
+    requestAnimationFrame: fn => { fn(); return 1; },
+    localStorage: { getItem: () => null, setItem() {} },
+  });
+  oldCtx.window = oldCtx;
+  for (const f of ['app/rail.js', 'app/bus.js', 'app/store.js', 'app/engine.js']) {
+    vm.runInContext(read(f), oldCtx);
+  }
+  const oldStore = oldCtx.createV3Store(() => {});
+  const oldEngine = oldCtx.createV3Engine(atlas, structuredClone(packedTravel), timing);
+  assert.equal(oldEngine.getModeError('bus'), 'no-gzip-stream');
+  assert.equal(oldEngine.getModeError('drive'), 'no-gzip-stream');
+  assert.equal(await oldEngine.ensureModeReady('bus'), false);
+  assert.equal(oldEngine.getModeError('bus'), 'no-gzip-stream');
+  oldStore.state.work = '科兴科学园';
+  oldStore.state.mode = 'bus';
+  const oldEval = oldEngine.evaluateAll(oldStore.state, oldStore);
+  assert.equal(oldEval.modeError, 'no-gzip-stream');
+  const oldPz = oldEval.plateRowById.get('p-pingzhou');
+  assert.equal(oldPz.route, null);
+  assert.equal(oldPz.routeIssue, 'mode-unsupported');
+  assert.ok(!oldPz.exclusions.includes('通勤超上限'));
+  assert.equal(oldPz.fit.dimensions.commute.value, '无路线');
+  assert.equal(oldPz.fit.dimensions.commute.score, 0);
+  assert.match(oldPz.fit.dimensions.commute.why, /暂不支持/);
+
+  // 5b. Failed chunk fetch exposes modeError='load-failed'
+  const failCtx = vm.createContext({
+    window: {}, atob, TextDecoder,
+    fetch: async () => ({ ok: false, status: 500 }),
+    requestAnimationFrame: fn => { fn(); return 1; },
+    localStorage: { getItem: () => null, setItem() {} },
+  });
+  failCtx.window = failCtx;
+  for (const f of ['app/rail.js', 'app/bus.js', 'app/store.js', 'app/engine.js']) {
+    vm.runInContext(read(f), failCtx);
+  }
+  const chunkTravel = { ...structuredClone(packedTravel), driving: { chunk: '/missing-driving.json' } };
+  const failEngine = failCtx.createV3Engine(atlas, chunkTravel, timing);
+  assert.equal(failEngine.getModeError('drive'), '');
+  assert.equal(await failEngine.ensureModeReady('drive'), false);
+  assert.equal(failEngine.getModeError('drive'), 'load-failed');
+
+  // 6. Cross-platform deterministic gzip OS header byte === 3 (Unix) in build.cjs, build_web.cjs & embedded index.html
+  const buildMod = require(path.join(root, 'tools', 'build.cjs'));
+  const webMod = require(path.join(root, 'tools', 'build_web.cjs'));
+  assert.equal(buildMod.deterministicGzip(Buffer.from('shenzhen-rent-atlas'))[9], 3);
+  assert.equal(webMod.deterministicGzip(Buffer.from('shenzhen-rent-atlas'))[9], 3);
+  for (const [label, b64] of [
+    ['driving.durations', packedTravel.driving.packed.durations],
+    ['driving.distances', packedTravel.driving.packed.distances],
+    ['bus.gz', packedTravel.bus.gz],
+  ]) {
+    const rawGz = Buffer.from(b64, 'base64');
+    assert.equal(rawGz[9], 3, `${label} gzip header OS byte must be normalized to 3`);
+  }
+});
