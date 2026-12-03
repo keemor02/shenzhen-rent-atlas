@@ -49,6 +49,15 @@ jobs:
         with:
           path: dist
 
+      - name: Upload verified dist/ artifact for Cloudflare Pages
+        if: ${{ vars.DISABLE_CF_PAGES != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          include-hidden-files: true
+          retention-days: 1
+
   deploy:
     name: Publish to GitHub Pages
     needs: build
@@ -61,3 +70,41 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+  deploy_cloudflare:
+    name: Publish to Cloudflare Pages
+    needs: build
+    if: ${{ vars.DISABLE_CF_PAGES != 'true' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Cloudflare Pages Secrets
+        id: cf_check
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$CF_TOKEN" ] && [ -n "$CF_ACCOUNT" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping Cloudflare Pages deploy: add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in repository Secrets to enable automatic dual-site publishing."
+          fi
+
+      - name: Checkout repository metadata
+        if: steps.cf_check.outputs.ready == 'true'
+        uses: actions/checkout@v4
+
+      - name: Download verified dist/ artifact
+        if: steps.cf_check.outputs.ready == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Deploy dist/ to Cloudflare Pages
+        if: steps.cf_check.outputs.ready == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=shenzhen-rent-atlas --branch=main

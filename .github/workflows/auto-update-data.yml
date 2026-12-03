@@ -128,10 +128,11 @@ jobs:
             });
 
   redeploy:
-    name: Trigger GitHub Pages Redeploy
+    name: Trigger Dual-Site Redeploy
     needs: update
     if: ${{ needs.update.outputs.changed == 'true' }}
     uses: ./.github/workflows/deploy.yml
+    secrets: inherit
     permissions:
       contents: read
       pages: write
