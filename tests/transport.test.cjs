@@ -64,6 +64,41 @@ test('a long express leg is costed by its stop-to-stop distance in both directio
   assert.equal(checked, 2);
 });
 
+test('bus destination searches preserve direct, walking and same-stop transfers when alternating targets', () => {
+  const stops = ['起点', '西侧站台', '东侧站台', '终点甲', '终点乙', '终点丙', '中途站']
+    .map((name, i) => [name, 114 + i * 0.001, 22.55]);
+  const data = {
+    nodes: [0, 3, 4, 5].map(i => ({ name: stops[i][0] })),
+    bus: {
+      stops,
+      routes: [
+        ['同名线', '西侧', [0, 1]], ['支线', '西侧', [0, 6, 1]],
+        ['同名线', '甲方向', [2, 3]], ['乙线', '乙方向', [1, 4]], ['直达线', '丙方向', [0, 5]],
+      ],
+      near: [0, 3, 4, 5].map(i => [[i, 0]]),
+      transferLinks: [[1, 2, 45]],
+      publishedShuttles: { shuttles: [] },
+    },
+  };
+  const fromStart = to => browser.busOptions(data, '起点', to);
+  const lines = option => Array.from(option.legs, leg => leg.line);
+  for (let pass = 0; pass < 2; pass++) {
+    const a = fromStart('终点甲');
+    assert.equal(a.direct, null);
+    // The cheapest first leg has the same line name as the second leg.
+    assert.deepEqual(lines(a.transfer), ['支线', '同名线']);
+    assert.equal(a.transfer.transferMeters, 45);
+    const b = fromStart('终点乙');
+    assert.deepEqual(lines(b.transfer), ['同名线', '乙线']);
+    assert.equal(b.transfer.transferMeters, 0);
+    assert.deepEqual(lines(fromStart('终点丙').direct), ['直达线']);
+  }
+  assert.equal(browser.busOptions(data, '终点甲', '起点').transfer, null);
+  fromStart('终点甲');
+  data.bus = { ...data.bus, transferLinks: [] };
+  assert.equal(fromStart('终点甲').transfer, null);
+});
+
 test('street references, event annotations and same-name walking links resolve against embedded coordinates', () => {
   const names = new Set(journey.nodes.map(n => n.name));
   assert.equal(names.size, journey.nodes.length);

@@ -197,9 +197,19 @@
 
     const meter = (a, b) => Math.hypot((a[0] - b[0]) * 102700, (a[1] - b[1]) * 110850);
     const walk = m => Math.ceil(m * 1.25 / 75);
-    const closest = (ll, list) => list.reduce((a, b) => meter(a.coord, ll) <= meter(b.coord, ll) ? a : b);
-    const nearestRail = ll => closest(ll, railNodes);
-    const nearestNode = ll => closest(ll, allNodes);
+    // Hundreds of homes can share the same destination. Keep rail and all-node lookups separate.
+    function nearestIn(list) {
+      const cache = new WeakMap();
+      return coord => {
+        const cached = cache.get(coord);
+        if (cached && cached.lng === coord[0] && cached.lat === coord[1]) return cached.node;
+        const node = list.reduce((a, b) => meter(a.coord, coord) <= meter(b.coord, coord) ? a : b);
+        cache.set(coord, { lng: coord[0], lat: coord[1], node });
+        return node;
+      };
+    }
+    const nearestRail = nearestIn(railNodes);
+    const nearestNode = nearestIn(allNodes);
 
     const plateById = new Map(atlas.plates.map(p => [p.id, p]));
     const placeById = new Map(atlas.places.map(p => [p.id, p]));

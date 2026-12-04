@@ -3693,8 +3693,9 @@ function busStopMeters(a, b) {
   return 6371000 * Math.hypot(dx, dy);
 }
 function indexShenzhenBus(data) {
-  if (shenzhenBusIndexes.has(data)) return shenzhenBusIndexes.get(data);
   const bus = data.bus;
+  const cached = shenzhenBusIndexes.get(data);
+  if (cached && cached.bus === bus && cached.nodes === data.nodes) return cached;
   const atStop = bus.stops.map(() => []);
   const walks = bus.stops.map(() => []);
   bus.routes.forEach((route, line) => route[2].forEach((stop, order) => atStop[stop].push([line, order])));
@@ -3708,7 +3709,11 @@ function indexShenzhenBus(data) {
   for (const [a,b,distance] of bus.transferLinks) {
     walks[a].push([b,distance]); walks[b].push([a,distance]);
   }
-  const index = {atStop,walks,cumulative,byName:new Map(data.nodes.map((p,i)=>[p.name,i]))};
+  const index = {
+    bus, nodes: data.nodes, atStop, walks, cumulative,
+    byName: new Map(data.nodes.map((p, i) => [p.name, i])),
+    destinations: new Map(),
+  };
   shenzhenBusIndexes.set(data,index);
   return index;
 }
@@ -3718,13 +3723,14 @@ function busOptions(data,fromName,toName) {
   const b=typeof toName==='number'?toName:idx.byName.get(toName);
   const out={direct:null,transfer:null};
   if (a==null || b==null || a===b || !bus.near[a] || !bus.near[b]) return out;
-  function makeReach(near,reverse) {
+  function makeReach(near, reverse, usefulStops) {
     const res=new Map();
     for (const [home,meters] of near) {
       for (const [line,homePos] of idx.atStop[home]) {
         const [name,,stops]=bus.routes[line];
         for (let pos=homePos+(reverse?-1:1);pos>=0&&pos<stops.length;pos+=reverse?-1:1) {
           const other=stops[pos], hops=Math.abs(pos-homePos);
+          if (usefulStops && !usefulStops[other]) continue;
           if (bus.stops[home][0]===bus.stops[other][0]) continue;
           const rideMeters=Math.round(Math.abs(idx.cumulative[line][pos]-idx.cumulative[line][homePos]));
           const estimatedRide=Math.max(hops*2.3,rideMeters/(40000/60));
@@ -3741,7 +3747,23 @@ function busOptions(data,fromName,toName) {
     }
     return res;
   }
-  const forward=makeReach(bus.near[a],false);
+  // All origins in a map evaluation share one or two destinations.
+  let destination = idx.destinations.get(b);
+  if (!destination) {
+    const reverse = makeReach(bus.near[b], true);
+    const usefulStops = new Uint8Array(bus.stops.length);
+    for (const [stop] of bus.near[b]) usefulStops[stop] = 1;
+    for (const stop of reverse.keys()) {
+      usefulStops[stop] = 1;
+      for (const [other] of idx.walks[stop]) usefulStops[other] = 1;
+    }
+    destination = { reverse, usefulStops };
+    if (idx.destinations.size === 2) idx.destinations.delete(idx.destinations.keys().next().value);
+    idx.destinations.set(b, destination);
+  }
+  // A first leg must reach the destination or a stop within one transfer of a second leg.
+  const { reverse, usefulStops } = destination;
+  const forward = makeReach(bus.near[a], false, usefulStops);
   let dirScore=Infinity,trScore=Infinity;
   const asLeg=o=>({line:o.name,towards:bus.routes[o.line][1],fromStop:bus.stops[o.board][0],toStop:bus.stops[o.alight][0],stops:o.hops,
     rideMeters:o.rideMeters,estimatedRide:o.estimatedRide});
@@ -3754,7 +3776,6 @@ function busOptions(data,fromName,toName) {
         fromMeters:opt.meters,toMeters:meters,transferMeters:0,period:bus.period};
     }
   }
-  const reverse=makeReach(bus.near[b],true);
   function join(legA,to,meters) {
     for(const legB of reverse.get(to)||[]) {
       if(legA.name===legB.name)continue;
@@ -4822,9 +4843,19 @@ function makeMapCamera(svg, world, repaint, enabled=()=>true, fastTransform=null
 
     const meter = (a, b) => Math.hypot((a[0] - b[0]) * 102700, (a[1] - b[1]) * 110850);
     const walk = m => Math.ceil(m * 1.25 / 75);
-    const closest = (ll, list) => list.reduce((a, b) => meter(a.coord, ll) <= meter(b.coord, ll) ? a : b);
-    const nearestRail = ll => closest(ll, railNodes);
-    const nearestNode = ll => closest(ll, allNodes);
+    // Hundreds of homes can share the same destination. Keep rail and all-node lookups separate.
+    function nearestIn(list) {
+      const cache = new WeakMap();
+      return coord => {
+        const cached = cache.get(coord);
+        if (cached && cached.lng === coord[0] && cached.lat === coord[1]) return cached.node;
+        const node = list.reduce((a, b) => meter(a.coord, coord) <= meter(b.coord, coord) ? a : b);
+        cache.set(coord, { lng: coord[0], lat: coord[1], node });
+        return node;
+      };
+    }
+    const nearestRail = nearestIn(railNodes);
+    const nearestNode = nearestIn(allNodes);
 
     const plateById = new Map(atlas.plates.map(p => [p.id, p]));
     const placeById = new Map(atlas.places.map(p => [p.id, p]));

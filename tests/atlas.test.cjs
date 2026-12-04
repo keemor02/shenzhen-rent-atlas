@@ -123,6 +123,24 @@ test('V3 engine resolves and routes to ANY landmark, iconic office tower, mall, 
   store.state.peak = false;
 });
 
+test('a relocated destination resolves fresh rail and road anchors', () => {
+  const { ctx, store } = bootV3();
+  const stationCoord = name => travel.nodes.find(n => n.name === name).coord;
+  const moving = { name: '移动测试地点', coord: [...stationCoord('大剧院')] };
+  const control = { name: '固定测试地点', coord: [...stationCoord('后海')] };
+  const engine = ctx.createV3Engine({ ...atlas, destinations: [...atlas.destinations, moving, control] }, travel, timing);
+  const route = (dest, mode) => engine.evaluateAll({ ...store.state, work: dest.name, mode }, store)
+    .plateRowById.get('p-pingzhou').route;
+
+  const originalRail = route(moving, 'rail'), originalDrive = route(moving, 'drive');
+  moving.coord.splice(0, 2, ...control.coord);
+  const rail = route(moving, 'rail'), drive = route(moving, 'drive');
+  assert.notEqual(rail.terminal, originalRail.terminal);
+  assert.notEqual(drive.meters, originalDrive.meters);
+  assert.deepEqual(rail, route(control, 'rail'));
+  assert.deepEqual(drive, route(control, 'drive'));
+});
+
 test('V3 unnecessary location premium detects non-work hub plates and clears on toggleUsedHub', () => {
   const { store, engine } = bootV3();
   store.state.work = '留仙洞';
