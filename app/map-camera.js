@@ -10,16 +10,17 @@ function makeMapCamera(svg, world, repaint, enabled=()=>true, fastTransform=null
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
   const invalidateRect=()=>{ cachedRect=null; };
+  const rectHost=(svg && svg.parentElement && svg.parentElement.classList && svg.parentElement.classList.contains('nx-stage')) ? svg.parentElement : svg;
   function getRect() {
     if (!cachedRect) {
-      const r=svg.getBoundingClientRect();
+      const r=rectHost.getBoundingClientRect();
       cachedRect={ width:r.width||740, height:r.height||420, left:r.left||0, top:r.top||0 };
     }
     return cachedRect;
   }
   if (typeof window!=='undefined' && window.addEventListener) window.addEventListener('resize', invalidateRect);
-  if (typeof ResizeObserver==='function' && svg && typeof svg.nodeType==='number') {
-    try { new ResizeObserver(invalidateRect).observe(svg); } catch {}
+  if (typeof ResizeObserver==='function' && rectHost && typeof rectHost.nodeType==='number') {
+    try { new ResizeObserver(invalidateRect).observe(rectHost); } catch {}
   }
   function viewport() {
     const rect=getRect();
@@ -56,7 +57,9 @@ function makeMapCamera(svg, world, repaint, enabled=()=>true, fastTransform=null
       if(!enabled())return;
       if(typeof fastTransform==='function'&&fastTransform(viewport())){
         flushSettle();
-        settleTimer=setTimeout(()=>{settleTimer=0;if(!dragged)svg.classList?.remove?.('panning');if(enabled())repaint();},150);
+        if(!dragged){
+          settleTimer=setTimeout(()=>{settleTimer=0;if(!dragged)svg.classList?.remove?.('panning');if(enabled())repaint();},150);
+        }
         return;
       }
       flushSettle();
@@ -87,7 +90,7 @@ function makeMapCamera(svg, world, repaint, enabled=()=>true, fastTransform=null
   svg.addEventListener('wheel',e=>{
     if(!enabled()||!e.deltaY)return;
     e.preventDefault();
-    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?svg.clientHeight:1);
+    const delta=e.deltaY*(e.deltaMode===1?16:e.deltaMode===2?getRect().height:1);
     move(Math.exp(-clamp(delta,-280,280)*.003),0,0,local(e),true);
   },{passive:false});
   svg.addEventListener('pointerdown',e=>{

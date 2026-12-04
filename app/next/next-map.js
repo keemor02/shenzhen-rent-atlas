@@ -96,6 +96,34 @@
     const world = global.atlasExtent(atlas.plates.map(p => p.bounds));
     let lastPayload = null;
     let lastGeoEval = null, lastGeoKey = '';
+    let cachedGeoEl = null, cachedOvEl = null;
+    let gpuBase = null;
+    let lastPatternK = 0;
+    let lastRimWorldBox = null, lastRimK = 0;
+    let lastHitPlateId = '';
+    const hasRealStage = Boolean(svg && svg.style && svg.parentElement && svg.parentElement.classList?.contains('nx-stage'));
+    function overscanFor(w, h) {
+      return hasRealStage ? Math.min(220, Math.max(120, Math.round(Math.min(w, h) * 0.24))) : 0;
+    }
+    function applySvgFrame(w, h, pad = 0) {
+      if (hasRealStage) {
+        svg.style.transform = '';
+        if (pad > 0) {
+          svg.style.left = `${-pad}px`;
+          svg.style.top = `${-pad}px`;
+          svg.style.width = `${w + pad * 2}px`;
+          svg.style.height = `${h + pad * 2}px`;
+          svg.style.transformOrigin = `${pad}px ${pad}px`;
+        } else {
+          svg.style.left = '0px';
+          svg.style.top = '0px';
+          svg.style.width = '100%';
+          svg.style.height = '100%';
+          svg.style.transformOrigin = '0px 0px';
+        }
+      }
+      svg.setAttribute('viewBox', pad > 0 ? `${-pad} ${-pad} ${w + pad * 2} ${h + pad * 2}` : `0 0 ${w} ${h}`);
+    }
 
     const west = atlas.stations.find(s => s[0] === '宝安中心');
     const east = atlas.stations.find(s => s[0] === '坪山围');
@@ -244,14 +272,37 @@
       }
     }
 
-    // 60fps 丝滑平移缩放：跨层级不断流，手势停稳后再局部刷新轻量标牌层，同时实时更新方案 C 视野中心胶囊与样式 D 街景底图
+    // 60fps/120fps 纯 GPU 合成层平移缩放：优先移动带过扫缓冲的整个 SVG 图层（拖动期间零 SVG 重绘、零 Skia 栅格化），跨出缓冲边界再无缝重烘焙一次
     function fastTransform(view) {
+      if (hasRealStage && gpuBase && gpuBase.pad > 0 && gpuBase.w === view.w && gpuBase.h === view.h) {
+        const rk = view.k / gpuBase.k;
+        const dx = view.tx - gpuBase.tx * rk;
+        const dy = view.ty - gpuBase.ty * rk;
+        const p = gpuBase.pad;
+        const isZooming = Math.abs(rk - 1) >= 0.002;
+        const coversEdges =
+          (-p * rk + dx <= 2) &&
+          (-p * rk + dy <= 2) &&
+          ((view.w + p) * rk + dx >= view.w - 2) &&
+          ((view.h + p) * rk + dy >= view.h - 2);
+        if ((isZooming && rk >= 0.45 && rk <= 2.2) || (!isZooming && coversEdges)) {
+          svg.style.transform = `matrix(${rk.toFixed(5)},0,0,${rk.toFixed(5)},${dx.toFixed(2)},${dy.toFixed(2)})`;
+          if (tileCanvas && tileBase && tileHost && !tileHost.hidden) {
+            const trk = view.k / tileBase.k;
+            const tdx = view.tx - tileBase.tx * trk, tdy = view.ty - tileBase.ty * trk;
+            tileCanvas.style.transform = `matrix(${trk.toFixed(5)},0,0,${trk.toFixed(5)},${tdx.toFixed(2)},${tdy.toFixed(2)})`;
+          }
+          if (lastPayload && typeof viewportHook === 'function') viewportHook(viewportCenterPlate(lastPayload, view));
+          return true;
+        }
+        return false;
+      }
       if (typeof svg.querySelector !== 'function') return false;
-      const geo = svg.querySelector('.v3-geo');
+      const geo = cachedGeoEl || svg.querySelector('.v3-geo');
       if (!geo || !geo.dataset?.baseK) return false;
       const baseK = Number(geo.dataset.baseK), btx = Number(geo.dataset.baseTx), bty = Number(geo.dataset.baseTy);
       geo.setAttribute('transform', `matrix(${view.k.toFixed(5)} 0 0 ${view.k.toFixed(5)} ${view.tx.toFixed(2)} ${view.ty.toFixed(2)})`);
-      const ov = svg.querySelector('.v3-overlay');
+      const ov = cachedOvEl || svg.querySelector('.v3-overlay');
       if (ov) {
         const rk = view.k / baseK;
         const dx = view.tx - btx * rk, dy = view.ty - bty * rk;
@@ -820,13 +871,14 @@
     }
 
     function renderMacro(state, M) {
-      lastGeoEval = null; lastGeoKey = '';
+      lastGeoEval = null; lastGeoKey = ''; lastRimWorldBox = null; lastRimK = 0;
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
+      const pad = overscanFor(w, h);
       const m = MACRO_META[state.macroMetric] || MACRO_META.community;
       const pal = state.macroMetric === 'density' ? M.densityColors : [M.unitColors[0], M.unitColors[1], M.unitColors[3], M.unitColors[4]];
-      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      applySvgFrame(w, h, pad);
       const parts = [
-        `<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
+        `<rect${pad > 0 ? ` x="${-pad}" y="${-pad}"` : ''} width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`,
         `<defs><pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(${1 / k})"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern></defs>`,
         `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="translate(${tx.toFixed(2)} ${ty.toFixed(2)}) scale(${k})">`,
       ];
@@ -857,19 +909,24 @@
       }
       parts.push('</g>');
       svg.innerHTML = parts.join('');
+      cachedGeoEl = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
+      cachedOvEl = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
+      gpuBase = { k, tx, ty, w, h, pad };
     }
 
     function renderRadial(state, evalResult, M, leftInset = 0) {
-      lastGeoEval = null; lastGeoKey = '';
+      lastGeoEval = null; lastGeoKey = ''; lastRimWorldBox = null; lastRimK = 0;
+      cachedGeoEl = null; cachedOvEl = null; gpuBase = null;
       const dest = evalResult.dest1;
-      const rect = svg.getBoundingClientRect();
+      const rectHost = hasRealStage ? svg.parentElement : svg;
+      const rect = rectHost.getBoundingClientRect();
       const w = rect.width || 1100, h = rect.height || 700;
       const isCompact = w < 900;
       const usableLeft = isCompact ? 0 : leftInset;
       const cx = usableLeft + (w - usableLeft) / 2;
       const cy = h / 2 - (isCompact ? 10 : 12);
       const maxR = Math.min((w - usableLeft) - (isCompact ? 36 : 80), h - (isCompact ? 190 : 140)) * 0.43;
-      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      applySvgFrame(w, h, 0);
       const parts = [`<rect width="100%" height="100%" fill="${M.bg}" pointer-events="none"/>`];
       const limit = state.limit;
 
@@ -948,7 +1005,8 @@
       const view = camera.viewport(), { w, h, k, tx, ty, pt } = view;
       const isCompact = w < 900;
       const camZoom = camera.snapshot().zoom || 1;
-      svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+      const pad = overscanFor(w, h);
+      applySvgFrame(w, h, pad);
       const fmt = n => Number(n).toFixed(2);
       const inView = ([x0, y0, x1, y1]) => x1 * k + tx > -20 && x0 * k + tx < w + 20 && y1 * k + ty > -20 && y0 * k + ty < h + 20;
 
@@ -981,29 +1039,51 @@
       const tilesActive = Boolean(liveTiles) && zoomRimTier > 0;
       syncTileLayer(view, zoomRimTier, Boolean(liveTiles));
 
-      // 静动分层：平移缩放停稳若底图数据/选中态/语义缩放分阶未变，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
+      // 静动分层：平移缩放停稳若底图数据/选中态/语义缩放分阶未变且近景水彩内晕仍完整覆盖视口，直接复用常驻 .v3-geo 矢量底图，只刷新轻量标牌层
       const geoKey = [
         M.bg, effFill, state.housingTrack, state.affFilter, state.trendKind,
         state.sqm, state.budget, state.profile, focusedPlateId, state.selectedLandmarkId,
         mf.terrain !== false, L.commute, showPremiumOverlays, metroAlpha, (state.usedHubs || []).join(','),
-        activeNoiseKey, state.selectedNoiseId || '', lineFocus, zoomRimTier, isCompact ? 'm' : 'd', tilesActive ? 't' : '',
+        activeNoiseKey, state.selectedNoiseId || '', lineFocus, zoomRimTier, isCompact ? 'm' : 'd', tilesActive ? 't' : '', pad,
       ].join('|');
-      const existingGeo = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
-      const existingOv = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
-      const reuseGeo = Boolean(existingGeo && existingOv && lastGeoEval === evalResult && lastGeoKey === geoKey);
+      const existingGeo = cachedGeoEl || (typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null);
+      const existingOv = cachedOvEl || (typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null);
+      const curWx0 = (-pad - tx) / k, curWy0 = (-pad - ty) / k;
+      const curWx1 = (w + pad - tx) / k, curWy1 = (h + pad - ty) / k;
+      const rimCoversView = zoomRimTier === 0 || Boolean(
+        lastRimWorldBox &&
+        curWx0 >= lastRimWorldBox[0] && curWy0 >= lastRimWorldBox[1] &&
+        curWx1 <= lastRimWorldBox[2] && curWy1 <= lastRimWorldBox[3]
+      );
+      const rimScaleOk = zoomRimTier === 0 || (lastRimK > 0 && Math.abs(Math.log(k / lastRimK)) <= 0.35);
+      const reuseGeo = Boolean(existingGeo && existingOv && lastGeoEval === evalResult && lastGeoKey === geoKey && rimCoversView && rimScaleOk);
 
       let geoPrefixParts = null;
       if (!reuseGeo) {
         const clipPathById = new Map((atlas.streetClips || []).map(c => [c.id, c.p]));
         const clipsMarkup = (atlas.streetClips || []).map(c => `<clipPath id="${esc(c.id)}"><path d="${c.p}"/></clipPath>`).join('');
-        // 仅在近景分阶（zoomRimTier > 0）生成片区内部裁剪路径，用于零滤镜彩铅水彩内晕边（绝不溢出邻区）
-        const plateClipsMarkup = zoomRimTier > 0
-          ? atlas.plates.map(p => `<clipPath id="pc-${esc(p.id)}"><path d="${p.p}"/></clipPath>`).join('')
+        // 视口裁剪近景内晕：仅对当前视野+大缓冲框内的片区生成 <clipPath> 与彩铅水彩内晕（近景节点数直降 75%~90%，彻底消除 117 路全图裁剪栅格化）
+        let rimBox = null;
+        let rimPlateIds = null;
+        if (zoomRimTier > 0) {
+          const rimPadX = pad + 140;
+          const rimPadY = pad + 140;
+          rimBox = [(-rimPadX - tx) / k, (-rimPadY - ty) / k, (w + rimPadX - tx) / k, (h + rimPadY - ty) / k];
+          rimPlateIds = new Set();
+          for (const p of atlas.plates) {
+            if (p.id === focusedPlateId) { rimPlateIds.add(p.id); continue; }
+            const b = p.bounds;
+            if (b && b[2] >= rimBox[0] && b[0] <= rimBox[2] && b[3] >= rimBox[1] && b[1] <= rimBox[3]) rimPlateIds.add(p.id);
+          }
+        }
+        const plateClipsMarkup = rimPlateIds
+          ? atlas.plates.filter(p => rimPlateIds.has(p.id)).map(p => `<clipPath id="pc-${esc(p.id)}"><path d="${p.p}"/></clipPath>`).join('')
           : '';
         const bgOpAttr = tilesActive ? ' fill-opacity="0"' : '';
         const distOpAttr = tilesActive ? ` fill-opacity="${zoomRimTier === 2 ? '0.06' : '0.32'}"` : '';
+        const bgPosAttr = pad > 0 ? ` x="${-pad}" y="${-pad}"` : '';
         const parts = [
-          `<rect width="100%" height="100%" fill="${M.bg}"${bgOpAttr} pointer-events="none"/>`,
+          `<rect${bgPosAttr} width="100%" height="100%" fill="${M.bg}"${bgOpAttr} pointer-events="none"/>`,
           `<defs>` +
             `<marker id="nx-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5L1 8.5Z" fill="#a66b08"/></marker>` +
             `<pattern id="nx-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="scale(0.5)"><rect width="7" height="7" fill="${M.hatchBg}"/><path d="M-1 1L1 -1M0 7L7 0M6 8L8 6" stroke="${M.hatchLine}" stroke-width=".9"/></pattern>` +
@@ -1013,6 +1093,9 @@
           `</defs>`,
           `<g class="v3-geo" data-zoom-tier="${tierForZoom(k)}" data-rim-tier="${zoomRimTier}" data-live-tiles="${tilesActive ? '1' : '0'}" data-base-k="${k}" data-base-tx="${tx}" data-base-ty="${ty}" transform="matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})">`,
         ];
+        lastRimWorldBox = rimBox;
+        lastRimK = zoomRimTier > 0 ? k : 0;
+        lastPatternK = k;
 
         for (const d of atlas.districts) {
           parts.push(`<path d="${d.p}" fill="${M.districtFill}"${distOpAttr} stroke="${M.districtStroke}" stroke-width="0.9" vector-effect="non-scaling-stroke" pointer-events="none"/>`);
@@ -1044,27 +1127,28 @@
             : zoomRimTier === 1
               ? (offLine ? '0.16' : dimmed ? '0.26' : '0.52')
               : (offLine ? '0.32' : dimmed ? '0.46' : '0.96');
-          const dashAttr = (zoomRimTier > 0 && !inAuraWalk && !inAura30)
-            ? ` stroke-dasharray="${zoomRimTier === 2 ? '5 4' : '6 3.5'}" stroke-opacity="${zoomRimTier === 2 ? '0.62' : '0.72'}"`
+          // 近景改用柔和实线边界（取代 117 个放大多边形的 stroke-dasharray，消除 Skia 数万段虚线切分引起的 40ms+ GPU 阻塞）
+          const borderOpAttr = (zoomRimTier > 0 && !inAuraWalk && !inAura30)
+            ? ` stroke-opacity="${zoomRimTier === 2 ? '0.50' : '0.64'}"`
             : '';
           let rimHtml = '';
-          if (zoomRimTier > 0 && isColorFill && row.eligible) {
+          if (rimPlateIds && isColorFill && row.eligible && rimPlateIds.has(pl.id)) {
             const outerOp = zoomRimTier === 2
               ? (offLine ? '0.10' : dimmed ? '0.15' : '0.28')
               : (offLine ? '0.14' : dimmed ? '0.22' : '0.36');
             const innerOp = zoomRimTier === 2
               ? (offLine ? '0.20' : dimmed ? '0.32' : '0.60')
               : '';
-            const outerW = isCompact ? 18 : 24;
-            const innerW = isCompact ? 6 : 7.5;
-            const midW = isCompact ? 11 : 14;
+            const outerW = (isCompact ? 18 : 24) / k;
+            const innerW = (isCompact ? 6 : 7.5) / k;
+            const midW = (isCompact ? 11 : 14) / k;
             const rimStrokes = zoomRimTier === 2
-              ? `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${outerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
-                `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${innerOp}" stroke-width="${innerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
-              : `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${midW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+              ? `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${outerW.toFixed(3)}" stroke-linejoin="bevel"/>` +
+                `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${innerOp}" stroke-width="${innerW.toFixed(3)}" stroke-linejoin="bevel"/>`
+              : `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${midW.toFixed(3)}" stroke-linejoin="bevel"/>`;
             rimHtml = `<g class="plate-rim" clip-path="url(#pc-${esc(pl.id)})" pointer-events="none">${rimStrokes}</g>`;
           }
-          const est = showEst && row.eligible && priceGrade(pl) === 'district'
+          const est = showEst && row.eligible && priceGrade(pl) === 'district' && (!rimPlateIds || rimPlateIds.has(pl.id))
             ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none" opacity="${zoomRimTier === 2 ? '0.45' : offLine ? '0.4' : '1'}"/>`
             : '';
           // 探索印记：点开过=墨色虚线足迹 · 收藏=金色描边 · 实地看过房=森绿双线（像在纸地图上做的记号）
@@ -1079,7 +1163,7 @@
             }
           }
           if (trace) traceParts.push(pl.clipId ? `<g clip-path="url(#${esc(pl.clipId)})">${trace}</g>` : trace);
-          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${fillOp}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}"${dashAttr} vector-effect="non-scaling-stroke"/>` + rimHtml + est;
+          return `<path class="plate-shape" data-plate="${esc(pl.id)}" role="button" tabindex="0" aria-label="${esc(pl.district + '·' + pl.name)}" d="${pl.p}" fill="${fill}" fill-opacity="${fillOp}" fill-rule="evenodd" stroke="${strokeCol}" stroke-width="${strokeW}"${borderOpAttr} vector-effect="non-scaling-stroke"/>` + rimHtml + est;
         };
 
         for (const row of unclipped) parts.push(drawPlatePath(row));
@@ -1124,14 +1208,14 @@
           const fIsColor = typeof fFill === 'string' && fFill.startsWith('#');
           const fFillOp = zoomRimTier === 2 ? '0.20' : zoomRimTier === 1 ? '0.56' : '1';
           let fRim = '';
-          if (zoomRimTier > 0 && fIsColor) {
-            const fOuterW = isCompact ? 18 : 24;
-            const fInnerW = isCompact ? 6.5 : 8;
-            const fMidW = isCompact ? 11 : 14;
+          if (rimPlateIds && fIsColor && rimPlateIds.has(fpl.id)) {
+            const fOuterW = (isCompact ? 18 : 24) / k;
+            const fInnerW = (isCompact ? 6.5 : 8) / k;
+            const fMidW = (isCompact ? 11 : 14) / k;
             const fRimStrokes = zoomRimTier === 2
-              ? `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.30" stroke-width="${fOuterW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>` +
-                `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.64" stroke-width="${fInnerW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`
-              : `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.38" stroke-width="${fMidW}" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+              ? `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.30" stroke-width="${fOuterW.toFixed(3)}" stroke-linejoin="bevel"/>` +
+                `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.64" stroke-width="${fInnerW.toFixed(3)}" stroke-linejoin="bevel"/>`
+              : `<path d="${fpl.p}" fill="none" stroke="${fFill}" stroke-opacity="0.38" stroke-width="${fMidW.toFixed(3)}" stroke-linejoin="bevel"/>`;
             fRim = `<g class="plate-rim" clip-path="url(#pc-${esc(fpl.id)})" pointer-events="none">${fRimStrokes}</g>`;
           }
           const inner =
@@ -1687,19 +1771,27 @@
         existingGeo.dataset.baseTx = String(tx);
         existingGeo.dataset.baseTy = String(ty);
         existingGeo.setAttribute('transform', `matrix(${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${fmt(tx)} ${fmt(ty)})`);
-        // 底纹按屏幕像素保持恒定疏密（复用底图时同步刷新纹理缩放，避免放大后斜纹变粗）
-        svg.querySelector('#nx-est')?.setAttribute('patternTransform', `rotate(45) scale(${(0.9 / k).toFixed(4)})`);
-        svg.querySelector('#nx-mtn')?.setAttribute('patternTransform', `scale(${(1 / k).toFixed(4)})`);
+        // 仅当缩放比例 k 变化时刷新底纹纹理缩放；纯平移跳过避免无意义纹理缓存失效
+        if (Math.abs(k - lastPatternK) > 1e-4) {
+          svg.querySelector('#nx-est')?.setAttribute('patternTransform', `rotate(45) scale(${(0.9 / k).toFixed(4)})`);
+          svg.querySelector('#nx-mtn')?.setAttribute('patternTransform', `scale(${(1 / k).toFixed(4)})`);
+          lastPatternK = k;
+        }
         existingOv.removeAttribute('transform');
         existingOv.innerHTML = ovParts.join('');
+        cachedGeoEl = existingGeo;
+        cachedOvEl = existingOv;
       } else {
         svg.innerHTML = geoPrefixParts.join('') + ovParts.join('') + '</g>';
         lastGeoEval = evalResult;
         lastGeoKey = geoKey;
+        cachedGeoEl = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-geo') : null;
+        cachedOvEl = typeof svg.querySelector === 'function' ? svg.querySelector('.v3-overlay') : null;
       }
+      gpuBase = { k, tx, ty, w, h, pad };
     }
 
-    // 方案 C：计算当前可视画布正中心命中的真实片区（精确射线法 + 街道裁切校验，按分辨率无关的 camZoom >= 1.85 激活）
+    // 方案 C：计算当前可视画布正中心命中的真实片区（精确射线法 + 上次命中 O(1) 热缓存，按分辨率无关的 camZoom >= 1.85 激活）
     function viewportCenterPlate(payload, optView) {
       if (!payload?.evalResult) return null;
       const { state, evalResult, leftInset = 0, topInset = 0, bottomInset = 0 } = payload;
@@ -1712,22 +1804,35 @@
       const wx = (sx - view.tx) / view.k;
       const wy = (sy - view.ty) / view.k;
       const M = (payload.theme || global.NEXT_THEME).map;
-      for (const row of evalResult.plateRows || []) {
+      const testRow = row => {
+        if (!row) return null;
         const pl = row.plate;
         const b = pl.bounds;
-        if (!b || wx < b[0] || wx > b[2] || wy < b[1] || wy > b[3]) continue;
+        if (!b || wx < b[0] || wx > b[2] || wy < b[1] || wy > b[3]) return null;
         const rings = plateRings.get(pl.id);
-        if (!rings?.length || !pointInRings(wx, wy, rings)) continue;
+        if (!rings?.length || !pointInRings(wx, wy, rings)) return null;
         if (pl.clipId) {
           const cRings = clipRings.get(pl.clipId);
-          if (cRings?.length && !pointInRings(wx, wy, cRings)) continue;
+          if (cRings?.length && !pointInRings(wx, wy, cRings)) return null;
         }
+        lastHitPlateId = pl.id;
         return {
           row,
           color: plateFill(row, state, M, evalResult) || M.districtFill,
           k: view.k,
         };
+      };
+      if (lastHitPlateId) {
+        const cachedRow = evalResult.plateRowById?.get(lastHitPlateId);
+        const fastHit = testRow(cachedRow);
+        if (fastHit) return fastHit;
       }
+      for (const row of evalResult.plateRows || []) {
+        if (row.plate.id === lastHitPlateId) continue;
+        const hit = testRow(row);
+        if (hit) return hit;
+      }
+      lastHitPlateId = '';
       return null;
     }
 

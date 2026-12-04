@@ -313,9 +313,13 @@
       }
     }
 
+    let lastMapInsets = { leftInset: 0, topInset: 184, bottomInset: 76 };
     function currentMapInsets() {
       const leftInset = currentLeftInset();
-      if (!isMobile()) return { leftInset, topInset: 0, bottomInset: 0 };
+      if (!isMobile()) {
+        lastMapInsets = { leftInset, topInset: 0, bottomInset: 0 };
+        return lastMapInsets;
+      }
       const stageRect = stageEl?.getBoundingClientRect();
       const stageTop = stageRect?.top || 0;
       const stageH = stageRect?.height || 640;
@@ -336,7 +340,8 @@
         const br = btmEl?.getBoundingClientRect();
         if (br && br.height > 0) bottomInset = Math.ceil(stageTop + stageH - br.top) + 8;
       }
-      return { leftInset, topInset, bottomInset };
+      lastMapInsets = { leftInset, topInset, bottomInset };
+      return lastMapInsets;
     }
 
     const vpEl = $('#nx-viewport-plate');
@@ -368,7 +373,7 @@
             row.route ? `${row.route.minutes}分` : '',
             (evalResult?.dest1 && row.eligible) ? `${row.fit.total}分` : '',
           ].filter(Boolean).join(' · ');
-      const topPx = mob ? `${Math.max(58, currentMapInsets().topInset)}px` : '';
+      const topPx = mob ? `${Math.max(58, lastMapInsets.topInset || 184)}px` : '';
       const sig = `${pl.id}|${isCur}|${hit.color}|${meta}|${topPx}`;
       if (sig === lastVpSig && !vpEl.hidden) {
         syncViewportSuppress();
@@ -3343,8 +3348,12 @@
       return '';
     }
 
+    let cachedHoverStageRect = null;
+    let cachedHoverW = 284, cachedHoverH = 160;
+    const clearHoverRect = () => { cachedHoverStageRect = null; };
+    if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', clearHoverRect);
     svgEl.addEventListener('pointermove', ev => {
-      if (ev.pointerType !== 'mouse' || svgEl.classList.contains('panning')) { hideHover(); return; }
+      if (ev.pointerType !== 'mouse' || ev.buttons !== 0 || svgEl.classList.contains('panning')) { hideHover(); return; }
       const t = ev.target.closest?.('[data-noise],[data-station],[data-plate],[data-landmark],[data-aff],[data-risk],[data-fac],[data-district]');
       const key = t ? (t.dataset.noise || t.dataset.station || t.dataset.plate || t.dataset.landmark || t.dataset.aff || t.dataset.risk || t.dataset.fac || t.dataset.district || '') : '';
       if (!key) { hideHover(); return; }
@@ -3362,17 +3371,19 @@
         lastHover = key;
         hCard.innerHTML = buildHoverHtml(t);
         hCard.hidden = !hCard.innerHTML;
+        if (!hCard.hidden) {
+          cachedHoverStageRect = stageEl.getBoundingClientRect();
+          cachedHoverW = hCard.offsetWidth || 284;
+          cachedHoverH = hCard.offsetHeight || 160;
+        }
       }
       if (!hCard.hidden) {
-        const sr = stageEl.getBoundingClientRect();
-        const cw = hCard.offsetWidth || 284;
-        const ch = hCard.offsetHeight || 160;
+        const sr = cachedHoverStageRect || (cachedHoverStageRect = stageEl.getBoundingClientRect());
         let left = ev.clientX - sr.left + 16;
         let top = ev.clientY - sr.top + 16;
-        if (left + cw > sr.width - 12) left = ev.clientX - sr.left - cw - 14;
-        if (top + ch > sr.height - 12) top = ev.clientY - sr.top - ch - 12;
-        hCard.style.left = Math.max(8, left) + 'px';
-        hCard.style.top = Math.max(8, top) + 'px';
+        if (left + cachedHoverW > sr.width - 12) left = ev.clientX - sr.left - cachedHoverW - 14;
+        if (top + cachedHoverH > sr.height - 12) top = ev.clientY - sr.top - cachedHoverH - 12;
+        hCard.style.transform = `translate3d(${Math.round(Math.max(8, left))}px,${Math.round(Math.max(8, top))}px,0)`;
       }
     });
     svgEl.addEventListener('pointerleave', hideHover);

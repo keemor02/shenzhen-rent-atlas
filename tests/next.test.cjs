@@ -615,3 +615,37 @@ test('WCAG 2.1 AA contrast & accessibility regression guard (macro badges, metro
   assert.doesNotMatch(html, /role="tablist"/, 'Segmented toggle controls using aria-pressed must not misuse role="tablist"');
   assert.match(html, /在联系中介之前，先把这座城市看明白|零广告 · 零商业房源/, 'About modal must include geek manifesto and zero-ad/zero-listing disclaimer');
 });
+
+test('v2.3 performance regression guard: GPU overscan pan/zoom, viewport-culled close rims, zero zoomed dasharray & cached mobile insets', () => {
+  const { store, engine, ctx } = bootNext();
+  const theme = ctx.NEXT_THEME;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // 1. Deep close zoom on 留仙洞 must cull off-screen clipPaths & .plate-rim (far fewer than all 117 plates)
+  const fakeSvg = makeFakeSvg(1440, 900);
+  const map = ctx.createNextMap(fakeSvg, atlas, engine, timing, esc);
+  const ev = engine.evaluateAll(store.state, store);
+  const lx = atlas.plates.find(p => p.id === 'p-liuxian');
+  const padX = (lx.bounds[2] - lx.bounds[0]) * 0.2;
+  const padY = (lx.bounds[3] - lx.bounds[1]) * 0.2;
+  map.camera.fit([lx.bounds[0] - padX, lx.bounds[1] - padY, lx.bounds[2] + padX, lx.bounds[3] + padY]);
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 370 });
+
+  const clipCount = (fakeSvg.innerHTML.match(/<clipPath id="pc-/g) || []).length;
+  const rimCount = (fakeSvg.innerHTML.match(/class="plate-rim"/g) || []).length;
+  assert.ok(clipCount >= 1 && clipCount < 60, `Deep close zoom must viewport-cull plate clipPaths (<60 of 117), got ${clipCount}`);
+  assert.ok(rimCount >= 1 && rimCount < 60, `Deep close zoom must viewport-cull .plate-rim (<60 of 117), got ${rimCount}`);
+  assert.doesNotMatch(fakeSvg.innerHTML, /class="plate-shape"[^>]*stroke-dasharray=/, 'Close-zoom plate borders must not apply stroke-dasharray across zoomed polygons (prevents 40ms+ Skia GPU flush stall)');
+
+  // 2. Source-level invariants for GPU compositor pan/zoom & zero forced layout thrashing
+  const mapSrc = read('app/next/next-map.js');
+  const camSrc = read('app/map-camera.js');
+  const uiSrc = read('app/next/next-ui.js');
+  const cssSrc = read('app/next/next.css');
+  assert.match(mapSrc, /svg\.style\.transform\s*=\s*`matrix\(/, 'next-map.js must pan/zoom via GPU CSS transform on overscanned #nx-svg');
+  assert.match(mapSrc, /lastHitPlateId/, 'viewportCenterPlate must use O(1) last-hit plate cache during drag');
+  assert.match(camSrc, /if\(!dragged\)\{\s*settleTimer=setTimeout/, 'map-camera.js must not fire 150ms settle repaint mid-drag while pointer is held');
+  assert.match(uiSrc, /lastMapInsets\.topInset/, 'updateViewportPlate must read cached mobile topInset instead of calling getBoundingClientRect per drag frame');
+  assert.match(uiSrc, /hCard\.style\.transform\s*=\s*`translate3d\(/, 'Hover card must move via GPU translate3d instead of mutating left/top layout');
+  assert.match(cssSrc, /#nx-svg\s*\{[\s\S]*?will-change:\s*transform;/, '#nx-svg must stay GPU-promoted via will-change: transform');
+});
