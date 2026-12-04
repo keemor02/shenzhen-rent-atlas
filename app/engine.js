@@ -183,10 +183,20 @@
       return task;
     }
 
+    const WORKPLACE_NODE_KINDS = new Set(['园区参考点', '公交站参照']);
     const nodes = new Map((travel.nodes || []).map((n, i) => [n.name, { ...n, i }]));
     const allNodes = [...nodes.values()];
     const railNames = new Set(Object.values(timing.lines || {}).flatMap(l => l.stations));
     const railNodes = allNodes.filter(n => railNames.has(n.name));
+    const railLinesByName = new Map();
+    for (const l of atlas.metro || []) {
+      const lid = String(l.id);
+      for (const s of l.s || []) {
+        if (!railLinesByName.has(s)) railLinesByName.set(s, []);
+        const arr = railLinesByName.get(s);
+        if (!arr.includes(lid)) arr.push(lid);
+      }
+    }
     const hubNodes = (travel.workplaces || []).filter(name => HUB_NAMES.has(name) && nodes.has(name)).map(name => nodes.get(name));
 
     const rail = global.makeRailPlanner({ metro: atlas.metro }, timing);
@@ -208,8 +218,43 @@
         return node;
       };
     }
+    // 门到门多候选站检索：优先覆盖步行圈内不同地铁线，避免被单一最近站锁死而多绕 1–2 次换乘
+    function nearbyRailsIn(maxExtraM, absCapM, maxCount) {
+      const cache = new WeakMap();
+      return coord => {
+        const cached = cache.get(coord);
+        if (cached && cached.lng === coord[0] && cached.lat === coord[1]) return cached.list;
+        const ranked = [];
+        let minD = Infinity;
+        for (const n of railNodes) {
+          const d = meter(n.coord, coord);
+          if (d < minD) minD = d;
+          ranked.push({ node: n, dist: d });
+        }
+        const cap = Math.max(minD + 1, Math.min(absCapM, minD + maxExtraM));
+        const pool = ranked.filter(x => x.dist <= cap).sort((a, b) => a.dist - b.dist);
+        const selected = [];
+        const coveredLines = new Set();
+        const pushSt = item => {
+          selected.push(item);
+          for (const lid of railLinesByName.get(item.node.name) || []) coveredLines.add(lid);
+        };
+        if (pool.length) pushSt(pool[0]);
+        for (let i = 1; i < pool.length && selected.length < maxCount; i++) {
+          const lines = railLinesByName.get(pool[i].node.name) || [];
+          if (lines.some(lid => !coveredLines.has(lid))) pushSt(pool[i]);
+        }
+        for (let i = 1; i < pool.length && selected.length < maxCount; i++) {
+          if (!selected.includes(pool[i]) && pool[i].dist <= 1250) pushSt(pool[i]);
+        }
+        cache.set(coord, { lng: coord[0], lat: coord[1], list: selected });
+        return selected;
+      };
+    }
     const nearestRail = nearestIn(railNodes);
     const nearestNode = nearestIn(allNodes);
+    const nearbyDestRails = nearbyRailsIn(950, 1300, 4);
+    const nearbyOriginRails = nearbyRailsIn(650, 950, 3);
 
     const plateById = new Map(atlas.plates.map(p => [p.id, p]));
     const placeById = new Map(atlas.places.map(p => [p.id, p]));
@@ -298,15 +343,45 @@
       return map;
     })();
 
-    // Pre-resolve nearest transit nodes for every plate & place once
+    // Pre-resolve nearest transit nodes & nearby multi-line rail candidates for every plate & place once
     const anchorCache = new Map();
     function getOriginNodes(id, coord, stationName) {
       if (anchorCache.has(id)) return anchorCache.get(id);
       const node = (stationName && nodes.get(stationName)) || nearestNode(coord);
       const station = (stationName && railNames.has(stationName) && nodes.get(stationName)) || nearestRail(coord);
-      const res = { node, station };
+      const nearList = nearbyOriginRails(coord);
+      const stations = [];
+      const seenSt = new Set();
+      if (station) {
+        stations.push({ node: station, dist: meter(coord, station.coord) });
+        seenSt.add(station.name);
+      }
+      for (const item of nearList) {
+        if (stations.length >= 3) break;
+        if (!seenSt.has(item.node.name)) {
+          stations.push(item);
+          seenSt.add(item.node.name);
+        }
+      }
+      const res = { node, station, stations };
       anchorCache.set(id, res);
       return res;
+    }
+
+    // 目的地交通节点几何校验：同名园区锚点免重复计末段步行，同名但远离的地铁站（如大运枢纽 vs 16号线大运中心站）回退最近站
+    function resolveDestNode(destObj) {
+      const named = nodes.get(destObj.name);
+      if (named) {
+        const dm = meter(destObj.coord, named.coord);
+        if (WORKPLACE_NODE_KINDS.has(named.kind) && dm <= 1000) {
+          return { node: named, dist: 0, sameCampus: true };
+        }
+        if (dm <= 350) {
+          return { node: named, dist: dm, sameCampus: false };
+        }
+      }
+      const near = nearestNode(destObj.coord);
+      return { node: near, dist: meter(destObj.coord, near.coord), sameCampus: false };
     }
 
     // 任意目的地解析：支持 600+ 处知名写字楼、产业园、商圈、地铁站、公交枢纽、片区与小区，支持大小写无关与简称别名检索！
@@ -372,8 +447,9 @@
     function routeToDest(originId, originCoord, originStation, destObj, opt) {
       if (!destObj || !validCoord(originCoord) || !validCoord(destObj.coord)) return null;
       if (getModeError(opt.mode)) return null;
-      const { node: from, station: fromRail } = getOriginNodes(originId, originCoord, originStation);
-      const toNode = nodes.get(destObj.name) || nearestNode(destObj.coord);
+      const { node: from, stations: originStations } = getOriginNodes(originId, originCoord, originStation);
+      const destNodeInfo = resolveDestNode(destObj);
+      const toNode = destNodeInfo.node;
       const distDirect = meter(originCoord, destObj.coord);
       const walkDirect = walk(distDirect);
       const isPeak = opt.peak === true;
@@ -390,68 +466,117 @@
       }
 
       const a = Math.max(opt.access, walk(meter(originCoord, from.coord)));
-      const eNode = Math.max(opt.egress, walk(meter(destObj.coord, toNode.coord)));
+      const eNode = Math.max(opt.egress, walk(destNodeInfo.dist));
 
       if (opt.mode === 'rail') {
         const fromIsland = from.name === '企鹅岛';
         const toIsland = destObj.name === '企鹅岛';
         if (fromIsland && toIsland) return { minutes: a + eNode, walk: a + eNode, legs: [], label: '园区内步行', same: true, peak: isPeak, peakExtra: 0, peakDetail: '' };
-        const destRail = toIsland ? toNode : (railNames.has(destObj.name) ? nodes.get(destObj.name) : nearestRail(destObj.coord));
-        const fromWalk = fromIsland ? a : Math.max(opt.access, walk(meter(originCoord, fromRail.coord)));
-        const destWalk = toIsland ? opt.egress : Math.max(opt.egress, walk(meter(destObj.coord, destRail.coord)));
-        let r;
-        if (fromIsland) {
-          if (!islandCache.has(destRail.name)) islandCache.set(destRail.name, rail.fromIsland(destRail.name, railCosts));
-          r = islandCache.get(destRail.name);
+        let destCandidates;
+        if (toIsland) {
+          destCandidates = [{ node: toNode, dist: 0 }];
         } else {
-          if (!railCache.has(destRail.name)) railCache.set(destRail.name, rail.to(destRail.name, railCosts));
-          r = railCache.get(destRail.name).get(fromRail.name);
+          const nearDest = nearbyDestRails(destObj.coord);
+          const namedRail = railNames.has(destObj.name) ? nodes.get(destObj.name) : null;
+          if (namedRail && meter(destObj.coord, namedRail.coord) <= 350 && !nearDest.some(x => x.node.name === namedRail.name)) {
+            destCandidates = [{ node: namedRail, dist: meter(destObj.coord, namedRail.coord) }, ...nearDest];
+          } else {
+            destCandidates = nearDest;
+          }
         }
-        if (!r) return null;
-        const w = fromWalk + destWalk;
-        let peakExtra = 0, peakDetail = '';
-        if (isPeak && !r.sameStation) {
-          const origName = fromIsland ? from.name : fromRail.name;
-          const entryQ = PEAK_HEAVY_ORIGIN.has(origName) ? 7 : PEAK_MOD_ORIGIN.has(origName) ? 4 : 2;
-          const xferQ = Math.max(0, (r.legs?.length || 1) - 1) * 2;
-          const exitQ = PEAK_BUSY_DEST.has(destRail.name) ? 3 : 1;
-          peakExtra = entryQ + xferQ + exitQ;
-          const reasons = [];
-          if (entryQ >= 7) reasons.push(`${origName}站早高峰限流排队`);
-          else if (entryQ >= 4) reasons.push(`${origName}站进站较挤`);
-          if (xferQ > 0) reasons.push('换乘拥挤');
-          if (exitQ >= 3) reasons.push(`${destRail.name}站出站高峰`);
-          peakDetail = `早高峰估算 +${peakExtra}分（${reasons.join('·') || '早高峰进出站缓冲'}）`;
+        const origCandidates = fromIsland
+          ? [{ node: from, dist: meter(originCoord, from.coord), island: true }]
+          : originStations;
+
+        let bestCand = null;
+        for (const dItem of destCandidates) {
+          const destRail = dItem.node;
+          const destWalk = toIsland ? opt.egress : Math.max(opt.egress, walk(dItem.dist));
+          if (!fromIsland && !railCache.has(destRail.name)) {
+            railCache.set(destRail.name, rail.to(destRail.name, railCosts));
+          }
+          const railMap = fromIsland ? null : railCache.get(destRail.name);
+          for (const oItem of origCandidates) {
+            const fromRail = oItem.node;
+            const fromWalk = oItem.island ? a : Math.max(opt.access, walk(oItem.dist));
+            let r;
+            if (oItem.island) {
+              if (!islandCache.has(destRail.name)) islandCache.set(destRail.name, rail.fromIsland(destRail.name, railCosts));
+              r = islandCache.get(destRail.name);
+            } else {
+              r = railMap.get(fromRail.name);
+            }
+            if (!r) continue;
+            const w = fromWalk + destWalk;
+            let peakExtra = 0, peakDetail = '';
+            if (isPeak && !r.sameStation) {
+              const origName = fromRail.name;
+              const entryQ = PEAK_HEAVY_ORIGIN.has(origName) ? 7 : PEAK_MOD_ORIGIN.has(origName) ? 4 : 2;
+              const xferQ = Math.max(0, (r.legs?.length || 1) - 1) * 2;
+              const exitQ = PEAK_BUSY_DEST.has(destRail.name) ? 3 : 1;
+              peakExtra = entryQ + xferQ + exitQ;
+              const reasons = [];
+              if (entryQ >= 7) reasons.push(`${origName}站早高峰限流排队`);
+              else if (entryQ >= 4) reasons.push(`${origName}站进站较挤`);
+              if (xferQ > 0) reasons.push('换乘拥挤');
+              if (exitQ >= 3) reasons.push(`${destRail.name}站出站高峰`);
+              peakDetail = `早高峰估算 +${peakExtra}分（${reasons.join('·') || '早高峰进出站缓冲'}）`;
+            }
+            const totalMin = r.minutes + w + peakExtra;
+            const cand = {
+              ...r, walk: w, minutes: totalMin,
+              peak: isPeak, peakExtra, peakDetail,
+              origin: fromRail.name,
+              terminal: destRail.name,
+              label: r.sameStation ? '同站步行' : r.legs.map(l => Object.hasOwn(timing.lines, l.line) ? l.line + '号线' : l.line).join('→'),
+            };
+            if (
+              !bestCand ||
+              cand.minutes < bestCand.minutes ||
+              (cand.minutes === bestCand.minutes && (cand.transfers || 0) < (bestCand.transfers || 0)) ||
+              (cand.minutes === bestCand.minutes && (cand.transfers || 0) === (bestCand.transfers || 0) && cand.walk < bestCand.walk)
+            ) {
+              bestCand = cand;
+            }
+          }
         }
-        const candidate = {
-          ...r, walk: w, minutes: r.minutes + w + peakExtra,
-          peak: isPeak, peakExtra, peakDetail,
-          origin: fromIsland ? from.name : fromRail.name,
-          terminal: destRail.name,
-          label: r.sameStation ? '同站步行' : r.legs.map(l => Object.hasOwn(timing.lines, l.line) ? l.line + '号线' : l.line).join('→'),
-        };
-        if (!crossesWater && distDirect <= 3500 && walkDirect < candidate.minutes) return directWalk();
-        return markExtreme(candidate);
+        if (!bestCand) return null;
+        if (!crossesWater && distDirect <= 3500 && walkDirect < bestCand.minutes) return directWalk();
+        return markExtreme(bestCand);
       }
 
       if (opt.mode === 'drive') {
         const sec = travel.driving?.durations?.[from.i]?.[toNode.i];
         const dist = travel.driving?.distances?.[from.i]?.[toNode.i];
         if (sec == null || dist == null) return null;
-        const baseDrive = Math.ceil(sec / 60);
+        const dFromM = meter(originCoord, from.coord);
+        const dToM = destNodeInfo.dist;
+        let extraRoadM = 0;
+        if (from.i === toNode.i) {
+          extraRoadM = Math.round(distDirect * 1.25);
+        } else {
+          if (dFromM > 200) extraRoadM += Math.round(dFromM * 1.25);
+          if (dToM > 200) extraRoadM += Math.round(dToM * 1.25);
+        }
+        // 起点/终点到最近路网锚点的接驳段按市区支路约 25 km/h 车行换算，不再误按步行速度叠加
+        const extraSec = extraRoadM > 0 ? Math.round(extraRoadM / (25 * 1000 / 3600)) : 0;
+        const totalSec = sec + extraSec;
+        const totalDist = dist + extraRoadM;
+        const baseDrive = Math.ceil(totalSec / 60);
+        const driveWalk = Math.min(4, opt.access) + Math.min(4, opt.egress);
         let peakExtra = 0, peakDetail = '';
         if (isPeak) {
           const inbound = isCoreJobBelt(destObj.coord);
-          const mult = inbound ? (dist >= 5000 ? 1.55 : 1.35) : 1.25;
-          const parkQueue = inbound && dist >= 5000 ? 6 : 4;
-          const peakDrive = Math.ceil((sec / 60) * mult) + parkQueue;
+          const mult = inbound ? (totalDist >= 5000 ? 1.55 : 1.35) : 1.25;
+          const parkQueue = inbound && totalDist >= 5000 ? 6 : 4;
+          const peakDrive = Math.ceil((totalSec / 60) * mult) + parkQueue;
           peakExtra = Math.max(4, peakDrive - baseDrive);
           peakDetail = `早高峰估算 +${peakExtra}分（${inbound ? '进核心办公区潮汐拥堵' : '早高峰常规路况'}，点高德可核实测）`;
         }
         return markExtreme({
-          minutes: baseDrive + a + eNode + peakExtra, seconds: sec, meters: dist, walk: a + eNode,
+          minutes: baseDrive + driveWalk + peakExtra, seconds: totalSec, meters: totalDist, walk: driveWalk,
           legs: [], peak: isPeak, peakExtra, peakDetail,
-          label: `${isPeak ? '早高峰驾车' : '驾车'} ${(dist / 1000).toFixed(1)}km`,
+          label: `${isPeak ? '早高峰驾车' : '驾车'} ${(totalDist / 1000).toFixed(1)}km`,
         });
       }
 

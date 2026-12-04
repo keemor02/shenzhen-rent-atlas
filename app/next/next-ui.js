@@ -2459,13 +2459,26 @@
             : row.routeIssue === 'mode-unsupported'
               ? '暂不支持'
               : (state.mode === 'bus' ? '暂无公交' : '暂无路线'));
-      const commKpiSub = row.route
-        ? (row.route.extreme ? `${row.route.label} · 超3小时极远距离` : row.route.label)
-        : (!evalResult.dest1
+      const commKpiSub = (() => {
+        if (!row.route) {
+          return !evalResult.dest1
             ? '设上班地后测算'
             : row.routeIssue === 'mode-unsupported'
               ? '当前浏览器不支持离线解压，请切地铁'
-              : (state.mode === 'bus' ? '无公交直达或换乘方案，可切地铁/驾车' : '当前方式暂无可达路线'));
+              : (state.mode === 'bus' ? '无公交直达或换乘方案，可切地铁/驾车' : '当前方式暂无可达路线');
+        }
+        const rt = row.route;
+        if (rt.extreme) return `${rt.label} · 超3小时极远距离`;
+        if (state.mode === 'rail' && !rt.same && rt.origin && rt.terminal) {
+          const rideTotal = (rt.ride || 0) + (rt.shuttleMinutes || 0);
+          const extra = rt.peakExtra > 0 ? ` · 早高峰+${rt.peakExtra}分` : '';
+          return `${rt.label} · ${rt.origin}→${rt.terminal}（乘${rideTotal}分·步${rt.walk}分${extra}）`;
+        }
+        if (state.mode === 'drive' && rt.walk > 0) {
+          return `${rt.label}（含停取车约${rt.walk}分）`;
+        }
+        return rt.label;
+      })();
       return `<div class="nx-detail-wrap">
         <div class="nx-detail-nav">
           ${backBtn}

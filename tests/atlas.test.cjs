@@ -658,3 +658,59 @@ test('Task A: plate anchors health check, direct-walk shortcut, routeIssue taxon
     assert.equal(rawGz[9], 3, `${label} gzip header OS byte must be normalized to 3`);
   }
 });
+
+test('v2.4.1 commute accuracy guard: no station name-collision, multi-station rail optimization & realistic drive/bus connectors', () => {
+  const { store, engine } = bootV3();
+  const findPlate = (ev, namePart) => ev.plateRows.find(r => r.plate.name.includes(namePart));
+
+  // 1. 大运中心 landmark (near 大运 3/14/16 hub) must NOT collide with Line 16 大运中心 station 1.18km away
+  store.state.work = '大运中心';
+  store.state.peak = false;
+  store.state.mode = 'rail';
+  const evDyRail = engine.evaluateAll(store.state, store);
+  const lgcRail = findPlate(evDyRail, '龙岗中心城');
+  assert.ok(lgcRail.route && lgcRail.route.minutes <= 22, `龙岗中心城->大运中心 off-peak rail should be <=22m, got ${lgcRail.route?.minutes}`);
+  assert.equal(lgcRail.route.origin, '吉祥');
+  assert.equal(lgcRail.route.terminal, '大运');
+  assert.equal(lgcRail.route.label, '3号线');
+
+  store.state.mode = 'bus';
+  const lgcBus = findPlate(engine.evaluateAll(store.state, store), '龙岗中心城');
+  assert.ok(lgcBus.route && lgcBus.route.minutes <= 28, `龙岗中心城->大运中心 bus should be <=28m, got ${lgcBus.route?.minutes}`);
+
+  store.state.mode = 'drive';
+  const lgcDrv = findPlate(engine.evaluateAll(store.state, store), '龙岗中心城');
+  assert.ok(lgcDrv.route && lgcDrv.route.minutes <= 16, `龙岗中心城->大运中心 drive should be <=16m, got ${lgcDrv.route?.minutes}`);
+
+  // 2. Multi-station rail optimization eliminates redundant transfers around dense CBD/hubs
+  store.state.mode = 'rail';
+  store.state.work = '壹方城';
+  const bhYfc = findPlate(engine.evaluateAll(store.state, store), '碧海');
+  assert.equal(bhYfc.route.terminal, '宝安', '碧海->壹方城 should take Line 11 direct to 宝安 instead of transferring to Line 1');
+  assert.equal(bhYfc.route.transfers, 0);
+  assert.ok(bhYfc.route.minutes <= 26, `碧海->壹方城 rail should be <=26m, got ${bhYfc.route.minutes}`);
+
+  store.state.work = '卓悦中心';
+  const dxZy = findPlate(engine.evaluateAll(store.state, store), '东晓');
+  assert.equal(dxZy.route.terminal, '岗厦北', '东晓->卓悦中心 should take Line 14 direct to 岗厦北 instead of transferring to 岗厦');
+  assert.equal(dxZy.route.transfers, 0);
+
+  store.state.work = '深圳湾超级总部基地';
+  const octHq = findPlate(engine.evaluateAll(store.state, store), '华侨城');
+  assert.equal(octHq.route.terminal, '红树湾', '华侨城->深超总 should take Line 2/8 direct to 红树湾 instead of transferring to Line 11');
+  assert.equal(octHq.route.transfers, 0);
+
+  // 3. Same-campus workplace nodes (企鹅岛/科兴) & far-plate driving connectors must NOT add phantom walking
+  store.state.work = '企鹅岛';
+  store.state.mode = 'bus';
+  const pzPgBus = findPlate(engine.evaluateAll(store.state, store), '坪洲');
+  assert.ok(pzPgBus.route && pzPgBus.route.minutes <= 40, `坪洲->企鹅岛 C74 bus should be <=40m without phantom walk, got ${pzPgBus.route?.minutes}`);
+
+  store.state.work = '科兴科学园';
+  store.state.mode = 'drive';
+  const evKxDrv = engine.evaluateAll(store.state, store);
+  const bmDrv = findPlate(evKxDrv, '白芒');
+  const naDrv = findPlate(evKxDrv, '南澳');
+  assert.ok(bmDrv.route.minutes <= 28 && bmDrv.route.walk <= 8, `白芒->科兴 drive should use road connector not walk, got ${bmDrv.route.minutes}m (walk ${bmDrv.route.walk}m)`);
+  assert.ok(naDrv.route.minutes <= 95 && naDrv.route.walk <= 8, `南澳->科兴 drive should not add 92m walk, got ${naDrv.route.minutes}m (walk ${naDrv.route.walk}m)`);
+});
