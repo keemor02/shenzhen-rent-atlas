@@ -16,8 +16,8 @@
 
 ## 多 Agent（Antigravity + Codex）协作约定
 
-- 本 Git 仓库为唯一事实来源（Single Source of Truth）。每次开工前先看 `git status` 与 `git log -n 5`，避免覆盖另一方改动。
-- 推荐分工：数据采集/信源核验可单独开分支（如 `data/xili-facilities`）或独立提交，前端与构建优化在 `main` 或特性分支提交；合并前均需通过 `node tools/build.cjs --check` 与 `node --test`。
-- 严禁提交个人真实工作地、看房手记备份 JSON 或 `AMAP_WEB_KEY`。
+- 本 Git 仓库为唯一事实来源（Single Source of Truth）。每次开工前先看 `git status`、`git log -n 5` 与 [DEVLOG.md](DEVLOG.md)（了解已完成的基线、实测瓶颈线索与开放优化空间，避免重复造轮子）。
+- 推荐分工：数据采集/信源核验、底层计算引擎/构建瘦身/`launcher.py` 等可由 Codex 独立推进或在分支提交，前端体验与视觉交互由 Antigravity 推进，也可按需交叉协作；合并前均需通过 `node tools/build.cjs --check`、`node tools/build_web.cjs --check` 与 `node --test`。
+- 严禁提交个人真实工作地、看房手记备份 JSON、`dist/` 或任何密钥（如 `AMAP_WEB_KEY`、Cloudflare Token）。
 
 这份交接留空用户的真实工作地点、租金预算和最终选址，等待用户自己设定。
