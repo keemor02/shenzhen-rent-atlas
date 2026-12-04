@@ -69,3 +69,12 @@
 **等价性与体积**　覆盖 382 × 382 共 **145,924** 个有向起终点组合，对直达、换乘、无路线及其完整明细逐对序列化。两版的 SHA-256 均为 `6d9cbdbc52ee612918f8a377cf483668af4226ac65fd35bff44fb2e92c0e0203`。表内四组场景的路线、候选排序与分数摘要也一致。离线与网页两个入口内嵌的数据及 CSP 均与基线相同。新增索引逻辑使离线单文件增加 1,355 字节，网页首屏 gzip 增加 437 字节。
 
 **复测**　在本分支运行 `node tools/bench_bus.cjs` 可重测耗时，运行 `node tools/bench_bus.cjs --all-pairs` 可重算全网摘要。两种命令均可附加另一个检出目录作为参数，使用同一脚本测基线。已通过离线构建校验、网页构建校验、27 项 Node 测试和 4 项 Python 启动器测试。新增用例覆盖双终点切换、跨站步行换乘、同名线备选、公交快照替换，以及目的地坐标变动后的重新定位。
+
+### 2026-12-04 · 审核合入与 `v2.4` 体验/维度升级（Antigravity）
+
+- **Codex 合入验收**：已审阅 `codex/map-performance`（`f6b3853`）全量 diff 并 fast-forward 合入 `main`，本地独立复测 `node tools/bench_bus.cjs` 与 `node --test` 全绿。
+- **`v2.4` 交互与维度升级**：
+  - `app/engine.js`：启动时预计算 `envMetaByPlateId`（山体/水库绿地加分、高架/主干道/机场噪声走廊距离、工业污染/噪音/其他公关事件分级扣分、七普人口密度），`evaluateAll` 保持零额外计算开销（复测 `bench_bus.cjs` 4 项 P50 为 `21.0 / 23.6 / 32.7 / 3.0 ms`）；新增合并维度 `fit.livable`（宜居 + 便利综合）并输出 `pros` / `cons` 依据标签。
+  - `app/next/themes.js` & `app/next/next-map.js`：同步修复 `themes.js` 中遗留的 `--blur: 14px` 为 `8px`；默认租金改为青绿→米黄→琥珀→赤陶→酒红五档色带，并为宜居（翠绿）、便利（天蓝）、品质（青碧）配备独立色带；沿线探索非沿线片区压暗为中性米底 + 沿线片区叠加白边与线路色外框。
+  - `app/next/template.html` & `app/next/next.css` & `app/next/next-ui.js`：桌面端地铁切换器改为自动换行（全 16 条线直接可见）并为紧凑滚动条补充左右翻页按钮与鼠标滚轮横向滚动；底栏新增「更多 ▾」弹层（品质/宜居/便利/涨跌/捡漏/密度）且免设上班地即可浏览，侧栏新增「品质优先 / 宜居优先」排序与悬停卡优缺点摘要。
+  - 交付门禁：`node tools/build.cjs --check`、`node tools/build_web.cjs --check`、`node --test`（28 项）全绿，Chrome 2x 高分屏 5 场景截图视觉核验通过。

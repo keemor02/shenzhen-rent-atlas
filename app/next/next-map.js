@@ -347,6 +347,9 @@
     const MOM_CUTS = [-3, -0.5, 0.5, 3];
     const DENSITY_CUTS = [8000, 15000, 22000];
     const DIST_DENSITY_CUTS = [5000, 10100, 13000];
+    const ENV_CUTS = [58, 70, 82];
+    const CONV_CUTS = [55, 70, 82];
+    const LIVABLE_CUTS = [60, 70, 80];
     const DENSITY_CHIP_TONES = [
       { bg: '#e6f5ec', tc: '#19663c' },
       { bg: '#e8f3fa', tc: '#175a80' },
@@ -390,6 +393,9 @@
       if (!row.eligible) return M.hatchBg;
       if (fillMode === 'score') return pickColor(row.fit?.total, SCORE_CUTS, M.scoreColors) || M.districtFill;
       if (fillMode === 'commute') return pickColor(row.route?.minutes, COMMUTE_CUTS, M.commuteColors) || M.districtFill;
+      if (fillMode === 'environment') return pickColor(row.fit?.dimensions?.environment?.score, ENV_CUTS, M.envColors || M.scoreColors) || M.districtFill;
+      if (fillMode === 'convenience') return pickColor(row.fit?.dimensions?.convenience?.score, CONV_CUTS, M.convColors || M.commuteColors) || M.districtFill;
+      if (fillMode === 'livable') return pickColor(row.fit?.livable?.score, LIVABLE_CUTS, M.livableColors || M.scoreColors) || M.districtFill;
       if (fillMode === 'premium') {
         if (row.premium?.status === 'premium') return M.radarColors.premium;
         return M.radarColors[row.arbitrage.status] || M.radarColors.neutral;
@@ -426,6 +432,19 @@
       const trendBit = (L.trend && tv != null && Math.abs(tv) >= 0.5)
         ? `${tv > 0 ? '↑' : '↓'}${Math.abs(tv) >= 10 ? Math.round(Math.abs(tv)) : Number(Math.abs(tv).toFixed(1))}%`
         : '';
+
+      if (fm === 'environment') {
+        const sc = row.fit?.dimensions?.environment?.score;
+        return sc != null ? { text: `宜居${sc}`, tone: sc >= 82 ? 'good' : sc < 58 ? 'warm' : 'sub' } : { text: '', tone: 'sub' };
+      }
+      if (fm === 'convenience') {
+        const sc = row.fit?.dimensions?.convenience?.score;
+        return sc != null ? { text: `便利${sc}`, tone: sc >= 82 ? 'good' : sc < 55 ? 'warm' : 'sub' } : { text: '', tone: 'sub' };
+      }
+      if (fm === 'livable') {
+        const sc = row.fit?.livable?.score;
+        return sc != null ? { text: `品质${sc}`, tone: sc >= 80 ? 'good' : sc < 60 ? 'warm' : 'sub' } : { text: '', tone: 'sub' };
+      }
 
       if (fm === 'trend') {
         if (tv == null) return { text: '', tone: 'sub' };
@@ -584,8 +603,15 @@
           const nameTxt = `${saved ? '★ ' : ''}${pl.name}`;
           const nameW = textWidth(nameTxt, fs);
           const nameX = rkBadge.w ? 6 + rkBadge.w : 8;
-          const scVal = (hasWork && row.eligible) ? row.fit?.total : null;
-          const scTxt = scVal != null ? `${row.fit.verified ? '✓' : ''}${scVal}分` : '';
+          let scVal = (hasWork && row.eligible) ? row.fit?.total : null;
+          let scTxt = scVal != null ? `${row.fit.verified ? '✓' : ''}${scVal}分` : '';
+          if (row.eligible && (effFill === 'environment' || effFill === 'convenience' || effFill === 'livable')) {
+            scVal = effFill === 'environment' ? row.fit?.dimensions?.environment?.score
+              : effFill === 'convenience' ? row.fit?.dimensions?.convenience?.score
+              : row.fit?.livable?.score;
+            const prefixDim = effFill === 'environment' ? '宜居' : effFill === 'convenience' ? '便利' : '品质';
+            scTxt = scVal != null ? `${prefixDim}${scVal}` : '';
+          }
           const scW = scTxt ? Math.ceil(textWidth(scTxt, 9.4) + 9) : 0;
 
           const rSegs = [], rSvgSegs = [];
@@ -838,6 +864,18 @@
       }
       if (fm === 'commute') {
         return title(state.peak ? '早高峰：' : '平时通勤：') + stop(M.commuteColors[0], '<25分') + stop(M.commuteColors[1], '25–39') + stop(M.commuteColors[2], '40–59') + stop(M.commuteColors[3], '≥60');
+      }
+      if (fm === 'livable') {
+        const pal = M.livableColors || M.scoreColors;
+        return title('品质(宜居+便利)：') + stop(pal[0], '<60') + stop(pal[1], '60–69') + stop(pal[2], '70–79') + stop(pal[3], '≥80');
+      }
+      if (fm === 'environment') {
+        const pal = M.envColors || M.scoreColors;
+        return title('宜居(噪/污/密/绿)：') + stop(pal[0], '<58') + stop(pal[1], '58–69') + stop(pal[2], '70–81') + stop(pal[3], '≥82');
+      }
+      if (fm === 'convenience') {
+        const pal = M.convColors || M.commuteColors;
+        return title('便利(轨交/商圈)：') + stop(pal[0], '<55') + stop(pal[1], '55–69') + stop(pal[2], '70–81') + stop(pal[3], '≥82');
       }
       if (fm === 'rent') {
         const C = UNIT_CUTS;
@@ -1111,33 +1149,40 @@
         }
 
         const showEst = effFill === 'rent' || effFill === 'score';
+        const lineAccent = lineFocus ? (METRO_COLORS[lineFocus] || METRO_COLORS[String(lineFocus).replace(/支$/, '')] || '#2c7ea8') : '';
         const traceParts = [];
+        const linePlateOutlines = [];
         const drawPlatePath = row => {
           const pl = row.plate;
           const inAuraWalk = aura?.walk15.has(pl.id);
           const inAura30 = aura?.rail30.has(pl.id);
           const offLine = Boolean(lineSet) && !lineSet.has(pl.id);
+          const onLine = Boolean(lineSet) && lineSet.has(pl.id);
           const dimmed = Boolean(focusedPlateId) || (aura && !inAura30 && !inAuraWalk) || offLine;
-          const fill = plateFill(row, state, M, evalResult) || 'url(#nx-hatch)';
+          // 沿线探索模式：非沿线片区退为低饱和冷暖中性羊皮纸，使沿线片区以高饱和原色 + 线路主题色醒目浮现
+          const rawFill = plateFill(row, state, M, evalResult) || 'url(#nx-hatch)';
+          const fill = offLine ? '#e2d8c0' : rawFill;
           const isColorFill = typeof fill === 'string' && fill.startsWith('#');
-          const strokeCol = inAuraWalk ? M.destColor : inAura30 ? M.selectedStroke : M.plateStroke;
-          const strokeW = inAuraWalk ? 2.2 : inAura30 ? 1.5 : (zoomRimTier === 2 ? 1.15 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92));
+          const strokeCol = offLine ? '#b5a78c' : (inAuraWalk ? M.destColor : inAura30 ? M.selectedStroke : M.plateStroke);
+          const strokeW = offLine ? 0.72 : (inAuraWalk ? 2.2 : inAura30 ? 1.5 : (zoomRimTier === 2 ? 1.15 : ((pl.clipId || pl.subdivided) ? 0.78 : 0.92)));
           const fillOp = zoomRimTier === 2
-            ? (offLine ? '0.06' : dimmed ? '0.09' : '0.16')
+            ? (offLine ? '0.04' : onLine ? '0.26' : dimmed ? '0.09' : '0.16')
             : zoomRimTier === 1
-              ? (offLine ? '0.16' : dimmed ? '0.26' : '0.52')
-              : (offLine ? '0.32' : dimmed ? '0.46' : '0.96');
+              ? (offLine ? '0.12' : onLine ? '0.68' : dimmed ? '0.26' : '0.52')
+              : (offLine ? '0.32' : onLine ? '1' : dimmed ? '0.46' : '0.96');
           // 近景改用柔和实线边界（取代 117 个放大多边形的 stroke-dasharray，消除 Skia 数万段虚线切分引起的 40ms+ GPU 阻塞）
-          const borderOpAttr = (zoomRimTier > 0 && !inAuraWalk && !inAura30)
-            ? ` stroke-opacity="${zoomRimTier === 2 ? '0.50' : '0.64'}"`
-            : '';
+          const borderOpAttr = offLine
+            ? ' stroke-opacity="0.46"'
+            : ((zoomRimTier > 0 && !inAuraWalk && !inAura30)
+              ? ` stroke-opacity="${zoomRimTier === 2 ? '0.50' : '0.64'}"`
+              : '');
           let rimHtml = '';
-          if (rimPlateIds && isColorFill && row.eligible && rimPlateIds.has(pl.id)) {
+          if (!offLine && rimPlateIds && isColorFill && row.eligible && rimPlateIds.has(pl.id)) {
             const outerOp = zoomRimTier === 2
-              ? (offLine ? '0.10' : dimmed ? '0.15' : '0.28')
-              : (offLine ? '0.14' : dimmed ? '0.22' : '0.36');
+              ? (onLine ? '0.36' : dimmed ? '0.15' : '0.28')
+              : (onLine ? '0.44' : dimmed ? '0.22' : '0.36');
             const innerOp = zoomRimTier === 2
-              ? (offLine ? '0.20' : dimmed ? '0.32' : '0.60')
+              ? (onLine ? '0.72' : dimmed ? '0.32' : '0.60')
               : '';
             const outerW = (isCompact ? 18 : 24) / k;
             const innerW = (isCompact ? 6 : 7.5) / k;
@@ -1148,8 +1193,14 @@
               : `<path d="${pl.p}" fill="none" stroke="${fill}" stroke-opacity="${outerOp}" stroke-width="${midW.toFixed(3)}" stroke-linejoin="bevel"/>`;
             rimHtml = `<g class="plate-rim" clip-path="url(#pc-${esc(pl.id)})" pointer-events="none">${rimStrokes}</g>`;
           }
-          const est = showEst && row.eligible && priceGrade(pl) === 'district' && (!rimPlateIds || rimPlateIds.has(pl.id))
-            ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none" opacity="${zoomRimTier === 2 ? '0.45' : offLine ? '0.4' : '1'}"/>`
+          if (onLine && lineAccent) {
+            linePlateOutlines.push(
+              `<path class="line-focus-plate" d="${pl.p}" fill="none" stroke="#fffdf6" stroke-opacity="0.88" stroke-width="4.2" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>` +
+              `<path class="line-focus-plate-stroke" d="${pl.p}" fill="none" stroke="${lineAccent}" stroke-opacity="0.92" stroke-width="2.1" stroke-linejoin="round" vector-effect="non-scaling-stroke" pointer-events="none"/>`
+            );
+          }
+          const est = !offLine && showEst && row.eligible && priceGrade(pl) === 'district' && (!rimPlateIds || rimPlateIds.has(pl.id))
+            ? `<path d="${pl.p}" fill="url(#nx-est)" fill-rule="evenodd" stroke="none" pointer-events="none" opacity="${zoomRimTier === 2 ? '0.45' : '1'}"/>`
             : '';
           // 探索印记：点开过=墨色虚线足迹 · 收藏=金色描边 · 实地看过房=森绿双线（像在纸地图上做的记号）
           let trace = '';
@@ -1186,6 +1237,7 @@
           }
         }
         if (traceParts.length) parts.push(`<g class="plate-traces">${traceParts.join('')}</g>`);
+        if (linePlateOutlines.length) parts.push(`<g class="line-focus-plates" pointer-events="none">${linePlateOutlines.join('')}</g>`);
 
         parts.push(`<g class="metro-skeleton" fill="none" stroke="${M.metroStroke}" opacity="${metroAlpha}" stroke-width="${L.commute ? 1.15 : 0.85}" stroke-linecap="round" stroke-linejoin="round" pointer-events="none">`);
         for (const line of atlas.metroLines) parts.push(`<path d="${line.p}" vector-effect="non-scaling-stroke"/>`);

@@ -205,7 +205,7 @@
         return `<button type="button" class="nx-line-chip" data-line-focus="${esc(m.id)}" style="--lc:${lineColor(m.id)};--lc-ink:${lineInk(m.id)}" title="${esc(lineLabel(m.id))} · 沿线 ${n} 个片区"><i></i>${esc(m.id)}</button>`;
       }).join('');
       if (compact) {
-        return `<section class="nx-line-entry is-compact"><span class="nx-line-entry-lbl">沿线逛</span><div class="nx-line-chips is-scroll">${chips}</div></section>`;
+        return `<section class="nx-line-entry is-compact"><span class="nx-line-entry-lbl">沿线逛</span><div class="nx-line-scroll-box"><button type="button" class="nx-line-scroll-btn" data-line-scroll="-180" aria-label="向左滚动地铁线路">‹</button><div class="nx-line-chips is-scroll">${chips}</div><button type="button" class="nx-line-scroll-btn" data-line-scroll="180" aria-label="向右滚动地铁线路">›</button></div></section>`;
       }
       return `<section class="nx-line-entry">
         <div class="nx-line-entry-head"><span>沿地铁线探索</span><small>挑一条线，从头逛到尾，发现没听过的住区</small></div>
@@ -413,7 +413,7 @@
     }
 
     function closePopovers(except = '') {
-      for (const [popId, btnId] of [['nx-omni-pop', ''], ['nx-more-pop', 'nx-more-btn']]) {
+      for (const [popId, btnId] of [['nx-omni-pop', ''], ['nx-more-pop', 'nx-more-btn'], ['nx-dim-pop', 'nx-dim-more-btn']]) {
         if (popId === except) continue;
         const pop = $('#' + popId);
         if (pop) pop.hidden = true;
@@ -763,7 +763,30 @@
           b.title = locked ? '先选定上班地，即可解锁推荐分与早高峰通勤' : '';
           b.setAttribute('aria-pressed', String(!locked && !state.macroOpen && !isRadial && effFill === fl));
         });
+        const moreDimLabels = {
+          livable: '品质 ▾',
+          environment: '宜居 ▾',
+          convenience: '便利 ▾',
+          trend: '涨跌 ▾',
+          premium: '捡漏 ▾',
+          density: '密度 ▾',
+        };
+        const moreBtn = $('#nx-dim-more-btn');
+        if (moreBtn) {
+          const isMoreActive = !state.macroOpen && !isRadial && Boolean(moreDimLabels[effFill]);
+          moreBtn.textContent = isMoreActive ? moreDimLabels[effFill] : '更多 ▾';
+          moreBtn.setAttribute('aria-pressed', String(isMoreActive));
+        }
+        $$('#nx-dim-pop [data-fill-layer]').forEach(b => {
+          b.setAttribute('aria-pressed', String(!state.macroOpen && !isRadial && effFill === b.dataset.fillLayer));
+        });
+        $$('#nx-dim-pop [data-adv-view]').forEach(b => {
+          b.setAttribute('aria-pressed', String(!state.macroOpen && !isRadial && effFill === b.dataset.advView));
+        });
       } else {
+        const dimPop = $('#nx-dim-pop');
+        if (dimPop) dimPop.hidden = true;
+        $('#nx-dim-more-btn')?.setAttribute('aria-expanded', 'false');
         const all = evalResult.affordableRows || [];
         const cAct = all.filter(r => r.project.phase === 'active').length;
         const cRec = all.filter(r => r.project.phase === 'recent').length;
@@ -914,6 +937,10 @@
           sorted.sort((a, b) => (a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999));
         } else if (browseSort === 'drop') {
           sorted.sort((a, b) => (a.trend?.yoy ?? 999) - (b.trend?.yoy ?? 999));
+        } else if (browseSort === 'livable') {
+          sorted.sort((a, b) => (b.fit?.livable?.score ?? 0) - (a.fit?.livable?.score ?? 0) || (a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999));
+        } else if (browseSort === 'env') {
+          sorted.sort((a, b) => (b.fit?.dimensions?.environment?.score ?? 0) - (a.fit?.dimensions?.environment?.score ?? 0) || (a.plate.unitPrice ?? 999) - (b.plate.unitPrice ?? 999));
         } else {
           sorted.sort((a, b) =>
             (HOT_PLATE_RANK.has(a.plate.id) ? HOT_PLATE_RANK.get(a.plate.id) : 999) -
@@ -923,14 +950,17 @@
           );
         }
         const sortTabs = [
-          ['hot', '热门片区'],
-          ['cheap', '低价优先'],
-          ['drop', '降幅优先'],
+          ['hot', '热门'],
+          ['livable', '品质优先'],
+          ['env', '宜居优先'],
+          ['cheap', '低价'],
+          ['drop', '降幅'],
         ].map(([k, l]) => `<button type="button" data-browse-sort="${k}" aria-pressed="${browseSort === k}">${l}</button>`).join('');
 
-        // 同一街道多个片区共用一个「街道参考价」、或同区多个片区只有「区级均价」时，合并成一行展示，
-        // 不再出现 4–13 行一模一样的价格刷屏，也让“这个价是谁的价”一目了然
+        // 同一街道多个片区共用一个「街道参考价」、或同区多个片区只有「区级均价」时，按租金浏览合并展示；
+        // 按品质/宜居排序时每个片区的噪音、公园与山水因子各自独立，直接逐片区展示
         const groupKey = r => {
+          if (browseSort === 'livable' || browseSort === 'env') return `pl|${r.plate.id}`;
           const g = gradeOf(r.plate);
           if (g === 'street') return `st|${r.plate.streetId}|${r.plate.unitPrice}`;
           if (g === 'district') return `ds|${r.plate.district}|${r.plate.unitPrice}`;
@@ -956,10 +986,20 @@
             const cls = tv >= 5 ? 'up' : tv <= -2 ? 'down' : 'flat';
             deltaHtml = `<span class="nx-pr-delta ${cls}">${esc(tLabel)}</span>`;
           }
+          const envDim = r.fit?.dimensions?.environment;
+          const dimBit = browseSort === 'livable'
+            ? `<span class="nx-pr-delta down">品质${r.fit?.livable?.score ?? '—'}分</span>`
+            : browseSort === 'env'
+              ? `<span class="nx-pr-delta ${(envDim?.score ?? 0) >= 70 ? 'down' : 'up'}">宜居${envDim?.score ?? '—'}分</span>`
+              : '';
+          const envHint = (browseSort === 'livable' || browseSort === 'env')
+            ? `<span class="nx-pr-why">${esc([...(envDim?.pros || []).slice(0, 2), ...(envDim?.cons || []).slice(0, 1)].join(' · ') || lineText)}</span>`
+            : `<span>${esc(lineText)}</span>`;
           const metaBits = [
-            r.estMonthly ? `<span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>` : '',
-            `<span>${esc(lineText)}</span>`,
-            deltaHtml,
+            dimBit,
+            r.estMonthly && !dimBit ? `<span class="nx-pr-why">${r.plate.unitPrice}元/㎡</span>` : '',
+            envHint,
+            !dimBit ? deltaHtml : '',
           ].filter(Boolean).join('<span class="nx-pr-dot">·</span>');
           return `<article class="nx-place-row${isSel ? ' is-sel' : ''}${state.seen.has(r.plate.id) ? ' is-seen' : ''}" data-pick-plate="${esc(r.plate.id)}" role="button" tabindex="0">
             <div class="nx-pr-top">
@@ -2959,6 +2999,19 @@
       $('#nx-more-btn').setAttribute('aria-expanded', String(open));
     };
 
+    const dimMoreBtn = $('#nx-dim-more-btn');
+    if (dimMoreBtn) {
+      dimMoreBtn.onclick = ev => {
+        ev.stopPropagation();
+        const pop = $('#nx-dim-pop');
+        if (!pop) return;
+        const open = pop.hidden;
+        closePopovers();
+        pop.hidden = !open;
+        dimMoreBtn.setAttribute('aria-expanded', String(open));
+      };
+    }
+
     const toggleCond = () => {
       condOpen = !condOpen;
       syncControls();
@@ -3035,7 +3088,7 @@
       }
       if (ev.key === 'Escape') {
         if (clModal && !clModal.hidden) { closeChangelogModal(); return; }
-        const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden;
+        const anyPopOpen = !$('#nx-more-pop').hidden || !$('#nx-omni-pop').hidden || !$('#nx-dim-pop')?.hidden;
         if (anyPopOpen) { closePopovers(); return; }
         if (confirmDeleteRoomId) { confirmDeleteRoomId = ''; renderSheets(); return; }
         if (hasAnySelection()) { ev.preventDefault(); clearSelection(); return; }
@@ -3053,19 +3106,37 @@
       }
     });
 
+    // 桌面端鼠标滚轮横向滚动紧凑地铁线路条（防止 Windows 鼠标无法横拉）
+    const sheetBodyEl = $('#nx-sheet-body');
+    if (sheetBodyEl) {
+      sheetBodyEl.addEventListener('wheel', ev => {
+        const strip = ev.target.closest?.('.nx-line-chips.is-scroll');
+        if (!strip || strip.scrollWidth <= strip.clientWidth + 1) return;
+        if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+          ev.preventDefault();
+          strip.scrollLeft += ev.deltaY;
+        }
+      }, { passive: false });
+    }
+
     document.body.addEventListener('click', ev => {
       if (ev.target === $('#nx-changelog-modal')) { closeChangelogModal(); return; }
-      if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,[data-change-work],[data-prompt-work]')) closePopovers();
+      if (!ev.target.closest('.nx-pop-anchor,.nx-search-wrap,.nx-map-bottom,[data-change-work],[data-prompt-work]')) closePopovers();
       if (confirmDeleteRoomId && !ev.target.closest('[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room]')) {
         confirmDeleteRoomId = '';
         renderSheets();
       }
-      const el = ev.target.closest('[data-open-changelog],[data-close-changelog],[data-cl-tab],[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-explore-hud]');
+      const el = ev.target.closest('[data-open-changelog],[data-close-changelog],[data-cl-tab],[data-side-tab],[data-mob-tab],[data-jump-map],[data-browse-sort],[data-gap-room],[data-toggle-live-tiles],[data-toggle-cond],[data-toggle-opp],[data-set-work],[data-set-work2],[data-clear-work],[data-change-work],[data-prompt-work],[data-mode],[data-peak],[data-track],[data-sqm-quick],[data-budget-quick],[data-fill-layer],[data-aff-filter],[data-dismiss-aff-intro],[data-trend-kind],[data-adv-view],[data-exit-adv],[data-close-radial],[data-close-macro],[data-macro],[data-toggle-overlay],[data-fac-filter],[data-risk-filter],[data-reset-more],[data-zoom],[data-profile],[data-plate],[data-pick-plate],[data-landmark],[data-aff],[data-district],[data-risk],[data-fac],[data-noise],[data-station],[data-toggle-save],[data-close-detail],[data-open-room-form],[data-cancel-room-form],[data-edit-room],[data-delete-room],[data-confirm-delete-room],[data-cancel-delete-room],[data-wl-tab],[data-pk-add-room],[data-pk-room-metric],[data-copy-pk],[data-export-pk-img],[data-line-focus],[data-line-close],[data-line-scroll],[data-explore-hud]');
       if (!el) {
         if (ev.target === $('#nx-svg') && hasAnySelection()) clearSelection();
         return;
       }
       const d = el.dataset;
+      if (d.lineScroll) {
+        const strip = el.closest('.nx-line-scroll-box')?.querySelector('.nx-line-chips.is-scroll');
+        if (strip) strip.scrollLeft += Number(d.lineScroll) || 0;
+        return;
+      }
       if ('openChangelog' in d) { openChangelogModal(d.openChangelog || 'about'); return; }
       if ('closeChangelog' in d) { closeChangelogModal(); return; }
       if (d.clTab) { clTab = d.clTab === 'log' ? 'log' : 'about'; renderChangelogModalBody(); return; }
@@ -3123,6 +3194,7 @@
       if (d.sqmQuick !== undefined) { resultFreshPulse = true; store.patch({ sqm: Number(d.sqmQuick) || 0, status: '' }); return; }
       if (d.budgetQuick !== undefined) { resultFreshPulse = true; store.patch({ budget: Number(d.budgetQuick) || 0, status: '' }); return; }
       if (d.fillLayer) {
+        closePopovers();
         if (!evalResult.dest1 && (d.fillLayer === 'score' || d.fillLayer === 'commute')) {
           promptWorkSelect();
           return;
@@ -3143,7 +3215,7 @@
         return;
       }
       if (d.trendKind) { store.patch({ trendKind: d.trendKind, status: '' }); return; }
-      if (d.advView) { applyAdvancedView(d.advView); return; }
+      if (d.advView) { closePopovers(); applyAdvancedView(d.advView); return; }
       if ('exitAdv' in d || 'closeRadial' in d || 'closeMacro' in d) { exitAdvancedView(); return; }
       if (d.macro) { store.patch({ macroOpen: true, macroMetric: d.macro, status: '' }); return; }
       if (d.toggleOverlay) {
@@ -3279,6 +3351,11 @@
         const yoyStr = fmtTrendBadge(r.trend?.yoy, 'yoy', true);
         if (yoyStr) subParts.push(yoyStr);
         if (r.density != null) subParts.push(`密度 ${(r.density / 10000).toFixed(2)}万/km²`);
+        const envDim = r.fit?.dimensions?.environment;
+        const convDim = r.fit?.dimensions?.convenience;
+        if (envDim && convDim) {
+          subParts.push(`宜居 ${envDim.score}分 · 便利 ${convDim.score}分`);
+        }
 
         const alerts = [];
         for (const a of (r.alerts || []).slice(0, 2)) {
@@ -3296,7 +3373,16 @@
         const mt = evIcons ? evIcons.formatMetroTag(pl.lines) : null;
         if (mt) tags.push(`<span class="nx-hc-tag"><i class="nx-hc-metro-dot" style="background:${mt.color}"></i>${esc(mt.text)}</span>`);
         if (pl.malls?.length) tags.push(`<span class="nx-hc-tag">${esc(pl.malls[0].name)} ${fmtDist(pl.malls[0].meters)}</span>`);
-        if ((pl.facCats || []).includes('park')) tags.push(`<span class="nx-hc-tag">公园</span>`);
+        for (const pro of (envDim?.pros || []).slice(0, 2)) {
+          if (pro.includes('公园') || pro.includes('山') || pro.includes('水库') || pro.includes('低密')) {
+            tags.push(`<span class="nx-hc-tag good">${esc(pro)}</span>`);
+          }
+        }
+        for (const con of (envDim?.cons || []).slice(0, 1)) {
+          if (con.includes('噪声') || con.includes('污染') || con.includes('高密')) {
+            tags.push(`<span class="nx-hc-tag">${esc(con)}</span>`);
+          }
+        }
         if ((pl.facCats || []).includes('health')) tags.push(`<span class="nx-hc-tag">医疗</span>`);
         if (r.arbitrage?.status === 'opportunity') tags.push(`<span class="nx-hc-tag good">可捡漏</span>`);
         if (r.premium?.status === 'direct') tags.push(`<span class="nx-hc-tag">步行可达</span>`);

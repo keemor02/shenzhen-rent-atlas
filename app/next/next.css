@@ -1083,7 +1083,7 @@ a:hover { text-decoration: underline; }
   padding: 9px 14px 7px;
   border-bottom: 0.5px solid var(--hairline);
 }
-.nx-prof-tabs { display: flex; gap: 4px; }
+.nx-prof-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
 .nx-prof-tabs button {
   border: 0;
   background: transparent;
@@ -2575,7 +2575,61 @@ a:hover { text-decoration: underline; }
   border: 0.5px solid var(--hairline-strong);
   border-radius: 12px;
   box-shadow: var(--shadow-float);
+  contain: layout style;
 }
+.nx-dim-more-btn { padding-right: 9px !important; }
+.nx-dim-more-btn[aria-expanded="true"] { background: var(--fill-hover); color: var(--fg); }
+.nx-dim-pop {
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  padding: 11px 12px 12px;
+  background: rgba(255, 255, 253, 0.97);
+  backdrop-filter: var(--blur);
+  border: 0.5px solid var(--hairline-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sheet);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nx-dim-pop-sec { display: flex; flex-direction: column; gap: 6px; }
+.nx-dim-pop-adv { padding-top: 8px; border-top: 0.5px solid var(--hairline); }
+.nx-dim-pop-hd { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.nx-dim-pop-hd span { font-size: 11.5px; font-weight: 700; color: var(--fg); }
+.nx-dim-pop-hd small { font-size: 10.5px; color: var(--muted); }
+.nx-dim-pop-grid { display: flex; flex-direction: column; gap: 5px; }
+.nx-dim-opt {
+  width: 100%;
+  text-align: left;
+  border: 0.5px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  transition: background 0.12s, border-color 0.12s;
+}
+.nx-dim-opt strong { font-size: 12.5px; font-weight: 650; color: var(--fg); }
+.nx-dim-opt small { font-size: 11px; color: var(--muted); }
+.nx-dim-opt:hover { background: var(--fill-subtle); border-color: var(--hairline-strong); }
+.nx-dim-opt[aria-pressed="true"] {
+  background: var(--good-soft);
+  border-color: var(--good);
+}
+.nx-dim-opt[aria-pressed="true"] strong { color: var(--good); }
+.nx-dim-pop-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.nx-dim-chip {
+  border: 0.5px solid var(--hairline-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-secondary);
+}
+.nx-dim-chip:hover { background: var(--fill-subtle); color: var(--fg); }
+.nx-dim-chip[aria-pressed="true"] { background: var(--ink-btn); border-color: var(--ink-btn); color: var(--ink-btn-fg); }
 .nx-bottom-sep { width: 0.5px; height: 18px; background: var(--hairline-strong); flex-shrink: 0; }
 .nx-legend {
   display: flex;
@@ -2849,10 +2903,28 @@ a:hover { text-decoration: underline; }
 .nx-line-entry-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
 .nx-line-entry-head span { font-size: 13px; font-weight: 700; color: var(--fg); }
 .nx-line-entry-head small { font-size: 11.5px; color: var(--muted); }
-.nx-line-entry.is-compact { display: flex; align-items: center; gap: 8px; margin: 8px 12px 2px; padding: 6px 8px 6px 10px; }
+.nx-line-entry.is-compact { display: flex; align-items: center; gap: 6px; margin: 8px 12px 2px; padding: 6px 6px 6px 10px; }
 .nx-line-entry-lbl { flex-shrink: 0; font-size: 11.5px; font-weight: 700; color: var(--fg-secondary); }
+.nx-line-scroll-box { flex: 1; min-width: 0; display: flex; align-items: center; gap: 3px; }
+.nx-line-scroll-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 26px;
+  border: 0.5px solid var(--hairline-strong);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--fg-secondary);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.nx-line-scroll-btn:hover { background: var(--fill-hover); color: var(--fg); }
 .nx-line-chips { display: flex; flex-wrap: wrap; gap: 5px; }
-.nx-line-chips.is-scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+.nx-line-chips.is-scroll { flex: 1; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; scroll-behavior: smooth; }
 .nx-line-chips.is-scroll::-webkit-scrollbar { display: none; }
 .nx-line-chip {
   flex-shrink: 0;
@@ -2896,8 +2968,8 @@ a:hover { text-decoration: underline; }
 .nx-line-title strong { font-size: 16px; font-weight: 750; letter-spacing: -0.02em; color: var(--fg); }
 .nx-line-title small { font-size: 11.5px; color: var(--muted); }
 .nx-line-close { font-size: 18px; line-height: 1; }
-.nx-line-chips.is-switcher { flex-wrap: nowrap; overflow-x: auto; padding: 0 14px 10px; scrollbar-width: none; border-bottom: 0.5px solid var(--hairline); }
-.nx-line-chips.is-switcher::-webkit-scrollbar { display: none; }
+/* 沿线探索面板顶部全线路换行展示（桌面端零隐藏滚动条，全部 16 条地铁线一键直达） */
+.nx-line-chips.is-switcher { flex-wrap: wrap; padding: 0 14px 10px; border-bottom: 0.5px solid var(--hairline); }
 .nx-ls-list { list-style: none; margin: 0; padding: 4px 0 0; }
 .nx-ls-row {
   position: relative;

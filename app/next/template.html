@@ -247,12 +247,40 @@
 
     <!-- 地图底部居中极简视图切换 + 静默单行图例 -->
     <div class="nx-map-bottom" id="nx-map-bottom">
+      <div id="nx-dim-pop" class="nx-dim-pop" hidden role="region" aria-label="更多地图维度">
+        <div class="nx-dim-pop-sec">
+          <div class="nx-dim-pop-hd"><span>居住维度</span><small>免设上班地可看全城</small></div>
+          <div class="nx-dim-pop-grid">
+            <button type="button" class="nx-dim-opt" data-fill-layer="livable" aria-pressed="false">
+              <strong>品质（宜居+便利）</strong>
+              <small>综合居住环境与生活配套</small>
+            </button>
+            <button type="button" class="nx-dim-opt" data-fill-layer="environment" aria-pressed="false">
+              <strong>宜居环境</strong>
+              <small>噪音 · 污染 · 密度 · 山海公园绿化</small>
+            </button>
+            <button type="button" class="nx-dim-opt" data-fill-layer="convenience" aria-pressed="false">
+              <strong>生活便利</strong>
+              <small>地铁线路 · 商圈商场 · 核验配套</small>
+            </button>
+          </div>
+        </div>
+        <div class="nx-dim-pop-sec nx-dim-pop-adv">
+          <div class="nx-dim-pop-hd"><span>行情与密度</span></div>
+          <div class="nx-dim-pop-row">
+            <button type="button" class="nx-dim-chip" data-adv-view="trend" aria-pressed="false">租金涨跌</button>
+            <button type="button" class="nx-dim-chip" data-adv-view="premium" aria-pressed="false">捡漏与溢价</button>
+            <button type="button" class="nx-dim-chip" data-adv-view="density" aria-pressed="false">人口密度</button>
+          </div>
+        </div>
+      </div>
       <div id="nx-sub-row" class="nx-sub-row" hidden></div>
       <div class="nx-bottom-glass">
         <div class="nx-seg" id="nx-view-seg" role="group" aria-label="主视角">
           <button type="button" data-fill-layer="score" aria-pressed="false">推荐</button>
           <button type="button" data-fill-layer="rent" aria-pressed="true">租金</button>
           <button type="button" data-fill-layer="commute" aria-pressed="false">通勤</button>
+          <button type="button" id="nx-dim-more-btn" class="nx-dim-more-btn" aria-expanded="false" aria-controls="nx-dim-pop" aria-pressed="false">更多 ▾</button>
         </div>
         <div class="nx-seg" id="nx-aff-seg" role="group" aria-label="保租房阶段" hidden></div>
         <span class="nx-bottom-sep" aria-hidden="true"></span>

@@ -649,3 +649,57 @@ test('v2.3 performance regression guard: GPU overscan pan/zoom, viewport-culled 
   assert.match(uiSrc, /hCard\.style\.transform\s*=\s*`translate3d\(/, 'Hover card must move via GPU translate3d instead of mutating left/top layout');
   assert.match(cssSrc, /#nx-svg\s*\{[\s\S]*?will-change:\s*transform;/, '#nx-svg must stay GPU-promoted via will-change: transform');
 });
+
+test('v2.4 UX & livability dimensions: multi-factor environment score, 更多 popover, distinct palettes, line focus highlight & desktop metro switcher', () => {
+  const { store, engine, ctx } = bootNext();
+  const theme = ctx.NEXT_THEME;
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  // 1. Upgraded livability (environment) must account for positive (density/parks/mountains/water) & negative (noise corridors/pollution/risks) factors + combined livable score
+  const ev = engine.evaluateAll(store.state, store);
+  const byName = nm => ev.plateRows.find(r => r.plate.name === nm);
+  const dh = byName('东湖');
+  const xl = byName('西丽中心');
+  const szn = byName('深圳北·民治');
+  const ht = byName('后亭·步涌');
+  assert.ok(dh?.fit?.dimensions?.environment?.score >= 82, `东湖 (梧桐山+水库+低密) should score >=82 on livability, got ${dh?.fit?.dimensions?.environment?.score}`);
+  assert.ok(dh.fit.dimensions.environment.pros.some(s => s.includes('梧桐山')), '东湖 environment pros should cite nearby 梧桐山');
+  assert.ok(xl?.fit?.dimensions?.environment?.pros.some(s => s.includes('公园') || s.includes('塘朗山')), '西丽中心 environment pros should cite green/mountain assets');
+  assert.ok(szn?.fit?.dimensions?.environment?.score < 50, `深圳北·民治 (multi-elevated noise + rail hub) should score <50 on livability, got ${szn?.fit?.dimensions?.environment?.score}`);
+  assert.ok(szn.fit.dimensions.environment.cons.some(s => s.includes('噪声')), '深圳北·民治 environment cons should explicitly cite elevated noise corridors');
+  assert.ok(ht?.fit?.dimensions?.environment?.cons.some(s => s.includes('污染')), '后亭·步涌 environment cons should explicitly cite industrial pollution');
+  assert.equal(xl.fit.livable.score, Math.round((xl.fit.dimensions.environment.score + xl.fit.dimensions.convenience.score) / 2), 'Combined livable (品质) score must average environment & convenience');
+
+  // 2. Zero-workplace access to livable / environment / convenience map views with distinct palettes & legends
+  const fakeSvg = makeFakeSvg(1440, 900);
+  const map = ctx.createNextMap(fakeSvg, atlas, engine, timing, esc);
+  for (const [layer, legRe, pillRe] of [
+    ['livable', /品质\(宜居\+便利\)/, /品质\d+/],
+    ['environment', /宜居\(噪\/污\/密\/绿\)/, /宜居\d+/],
+    ['convenience', /便利\(轨交\/商圈\)/, /便利\d+/],
+  ]) {
+    store.state.fillLayer = layer;
+    const leg = map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 370 });
+    assert.equal(map.effectiveFill(store.state, ev), layer, `${layer} must work without setting workplace`);
+    assert.match(leg, legRe, `${layer} legend must display clear criteria`);
+    assert.match(fakeSvg.innerHTML, pillRe, `${layer} map pills must display ${layer} score`);
+  }
+
+  // 3. Line focus must desaturate off-line plates to neutral parchment & add metro-colored perimeter highlight on on-line plates
+  store.state.fillLayer = 'rent';
+  store.state.lineFocus = '7';
+  store.state.lineFocusPlates = atlas.plates.filter(p => (p.lines || []).includes('7')).map(p => p.id);
+  map.render({ state: store.state, evalResult: ev, store, theme, leftInset: 370 });
+  assert.match(fakeSvg.innerHTML, /class="line-focus-plates"/, 'Active line focus must render dedicated perimeter outlines for on-line plates');
+  assert.match(fakeSvg.innerHTML, /fill="#e2d8c0"/, 'Off-line plates must desaturate to neutral parchment so focused corridor stands out');
+
+  // 4. Desktop metro line switcher wraps cleanly (no hidden horizontal scrollbar) + bottom 更多 popover markup
+  const html = read('index.html');
+  const css = read('app/next/next.css');
+  const ui = read('app/next/next-ui.js');
+  assert.match(html, /id="nx-dim-more-btn"/, 'Bottom dimension switcher must provide 更多 button');
+  assert.match(html, /id="nx-dim-pop"[\s\S]*?data-fill-layer="livable"[\s\S]*?data-fill-layer="environment"[\s\S]*?data-fill-layer="convenience"/, '更多 popover must include 品质(宜居+便利), 宜居环境 & 生活便利');
+  assert.match(css, /\.nx-line-chips\.is-switcher\s*\{[^}]*flex-wrap:\s*wrap;/, 'Line panel metro switcher must wrap so desktop mouse users can click all 16 lines');
+  assert.match(ui, /data-line-scroll/, 'Compact metro strip must provide clickable left/right scroll arrows');
+  assert.match(ui, /strip\.scrollLeft\s*\+=\s*ev\.deltaY/, 'Compact metro strip must support desktop mouse-wheel horizontal scrolling');
+});
