@@ -481,13 +481,28 @@
         return;
       }
 
+      const ql = q.toLowerCase();
       const destHits = engine.searchDestinations(q, 8);
       const plateHits = atlas.plates.filter(pl => pl.name.includes(q) || pl.streetName.includes(q)).slice(0, 6);
+      const microHits = (atlas.microCommunities || [])
+        .filter(mc => mc.name.toLowerCase().includes(ql))
+        .slice(0, 6);
       const plateSec = plateHits.length
         ? `<div class="nx-omni-sec">看该片区（不改当前上班地）</div><ul class="nx-omni-list">${plateHits.map(pl => `<li>
             <button type="button" class="nx-omni-main" data-pick-plate="${esc(pl.id)}"><span>${esc(pl.name)}</span><small>${esc(pl.district + ' · ' + fmtPlateHintPrice(pl))}</small></button>
             <button type="button" class="nx-omni-go" data-set-work="${esc(pl.name + '板块')}">设为上班地</button>
           </li>`).join('')}</ul>`
+        : '';
+      const microSec = microHits.length
+        ? `<div class="nx-omni-sec">小区 / 住区直达（看所属片区）</div><ul class="nx-omni-list">${microHits.map(mc => {
+            const pl = engine.plateById.get(mc.plateId);
+            const mt = evIcons?.MICRO_TYPES?.[mc.housingType]?.short || '住区';
+            const meta = [mt, pl?.name, mc.station ? `近${mc.station}站` : ''].filter(Boolean).join(' · ');
+            return `<li>
+              <button type="button" class="nx-omni-main" data-pick-plate="${esc(mc.plateId)}"><span>${esc(mc.name)}</span><small>${esc(meta)}</small></button>
+              <button type="button" class="nx-omni-go" data-set-work="${esc(mc.name)}">设为上班地</button>
+            </li>`;
+          }).join('')}</ul>`
         : '';
       const workSec = destHits.length
         ? `<div class="nx-omni-sec">设为上班地</div><ul class="nx-omni-list">${destHits.map(d => `<li>
@@ -496,7 +511,7 @@
           </li>`).join('')}</ul>`
         : '';
 
-      const sections = isWorkMode ? [workSec, plateSec].filter(Boolean) : [plateSec, workSec].filter(Boolean);
+      const sections = isWorkMode ? [workSec, microSec, plateSec].filter(Boolean) : [plateSec, microSec, workSec].filter(Boolean);
       pop.innerHTML = sections.join('') || `<div class="nx-omni-sec">未匹配到「${esc(q)}」</div>`;
       pop.hidden = false;
     }
@@ -2350,15 +2365,17 @@
           }).join('')}</ul></div></details>`);
       }
       if (plateMicros.length) {
+        const microFormType = { modernEstate: '电梯小区', oldEstate: '老小区', village: '城中村', apartment: '品牌公寓' };
         disclosures.push(`<details class="nx-disclosure"><summary><span>代表住区文字参考</span><small>${plateMicros.length} 处</small></summary>
-          <div class="nx-disc-body">${plateMicros.slice(0, 8).map(mc => {
+          <div class="nx-disc-body">${plateMicros.slice(0, 10).map(mc => {
             const mt = evIcons?.MICRO_TYPES?.[mc.housingType] || { label: '住区', short: '住区', color: '#1d7a46', bg: '#e6f6ec' };
             const walkDesc = mc.station && mc.walkMin ? `步行至${mc.station}站约${mc.walkMin}分` : (mc.station ? `近${mc.station}站` : '');
             const desc = [mc.vibe, mc.watchout ? `留意：${mc.watchout}` : ''].filter(Boolean).join(' · ');
+            const hType = microFormType[mc.housingType] || '电梯小区';
             return `<div class="nx-micro-ref-row">
               <div class="nx-micro-ref-top">
                 <span class="nx-micro-ref-name"><span class="nx-micro-ref-tag" style="background:${mt.bg};color:${mt.color}">${esc(mt.short)}</span>${esc(mc.name)}</span>
-                ${walkDesc ? `<span class="nx-sub-note">${esc(walkDesc)}</span>` : ''}
+                <span class="nx-micro-ref-meta">${walkDesc ? `<span class="nx-sub-note">${esc(walkDesc)}</span>` : ''}<button type="button" class="nx-micro-log-btn" data-open-room-form="${esc(pl.id)}" data-prefill-title="${esc(mc.name)}" data-prefill-walk="${esc(mc.walkMin || '')}" data-prefill-type="${esc(hType)}">记这套</button></span>
               </div>
               ${desc ? `<p class="nx-sub-note">${esc(desc)}</p>` : ''}
             </div>`;
@@ -3298,7 +3315,7 @@
         if (roomFormPlateId !== d.openRoomForm || editingRoomId) roomFormDraft = null;
         roomFormPlateId = d.openRoomForm;
         editingRoomId = '';
-        roomFormPrefill = d.prefillTitle ? { title: d.prefillTitle + ' ', walkMin: d.prefillWalk || '' } : null;
+        roomFormPrefill = d.prefillTitle ? { title: d.prefillTitle + ' ', walkMin: d.prefillWalk || '', housingType: d.prefillType || '' } : null;
         if (state.selectedPlateId !== d.openRoomForm) selectPlate(d.openRoomForm, false);
         else renderSheets();
         focusRoomForm();

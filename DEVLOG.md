@@ -86,3 +86,19 @@
   2. **多候选站门到门轨交寻优 (`nearbyRailsIn`)**：起点最多覆盖 3 站（≤950m）、终点最多覆盖 4 站（≤1300m，优先不同线路），按真实门到门耗时取最优。对比 10 大核心工作地 × 117 片区：轨交 **416 组路线优化、0 组退化**（卓悦中心 94 片区、前海金融峡谷 75 片区、壹方城 50 片区、罗湖万象城 49 片区、市民中心 36 片区、腾讯滨海 26 片区消除多余换乘，最高省 16–31 分钟）。
   3. **大型园区同址锚点 & 驾车接驳段修复**：`园区参考点`/`公交站参照` 同址不再重复计末段步行（企鹅岛公交接驳由 49 分回正至 39 分）；驾车模式接驳段由误按步行速度改为 25 km/h 支路车速换算，驾车 **1,156 组路线优化、0 组退化**（白芒→科兴 40→23 分、南澳→科兴 162→84 分）。
   4. **详情卡透明拆分**：展示 `3号线 · 吉祥→大运（乘6分·步10分）` 等起止站与乘步明细；`node tools/bench_bus.cjs` 复测 `20.7 / 23.7 / 34.8 / 3.1 ms` 零性能退化；新增回归测试至 29 项全绿。
+
+### 2026-12-04 · `v2.5` 全城 10 区代表住区/目的地/高速噪声带大扩充（Antigravity）
+
+- **数据扩充与自动化距离校验**（[sources/v3/micro-communities.json](sources/v3/micro-communities.json)、[sources/v3/workplaces.json](sources/v3/workplaces.json)、[sources/v3/noise-corridors.json](sources/v3/noise-corridors.json)、[tools/build_data.cjs](tools/build_data.cjs)）：
+  - 代表住区参考由 `78 → 262` 处，实现全深圳 **112/112 个轨交片区（100%）覆盖**，全部通过锚点地铁站 `≤1.8km` 真值距离校验，并同步写入统一目的地目录（全城可搜目的地 `625 → 891` 处）。
+  - 东/北/西部重点办公园区、高校、三甲医院与商圈新增 26 处（固定地标 `44 → 66` 处）；高速噪声带新增机荷/水官/龙大/沿江/清平 5 条（总计 `21` 条）。
+- **搜索与看房流打通**（[app/next/next-ui.js](app/next/next-ui.js)、[app/next/next.css](app/next/next.css)）：顶栏统一搜索支持按小区/城中村名直达所属片区；代表住区列表新增「记这套」按钮一键预填小区名、住宅形态与地铁步行时长；同步修复 `app/map.js` 中 Top 3 皇冠密集聚拢时的避让兜底逻辑。
+- **交付门禁**：`build_data.cjs` → `build.cjs --check` → `build_web.cjs --check` → `node --test`（30 项）全绿。
+
+### 2026-12-04 · `v2.5` 宜居/便利「甜点区 + 边际递减」评分校准与官方空气质量接入（Antigravity）
+
+- **问题根因与算法升级**（[sources/v3/air-quality.json](sources/v3/air-quality.json)、[sources/v3/parks-waterfronts.json](sources/v3/parks-waterfronts.json)、[sources/v3/plate-profiles.json](sources/v3/plate-profiles.json)、[tools/build_data.cjs](tools/build_data.cjs)、[app/engine.js](app/engine.js)）：
+  1. **五维宜居甜点曲线（`urban 30% + space 20% + green 20% + quiet 15% + air 15%`）**：替代旧版 `66 ± 硬阈值台阶`，消除大面积山林/水库/机场稀释七普分母造成的远郊假低密暴利（原 `<8000` 档均分 `80.0` vs `≥22000` 档 `49.3`，现校准后四档均分收敛至 `68.4 / 71.1 / 69.7 / 69.3`，以 `0.8–1.55 万/km²` 为舒适甜点峰值）。
+  2. **真亲水绿道 vs 封闭水源水库区分 + 全城公园对齐**：铁岗/西丽/石岩/深圳水库标 `restricted: true`（一级饮用水源保护区不计亲水加分）；补齐全市 10 区 76 处开放滨水长廊与市政公园坐标，并修复 `build_data.cjs` 中无坐标街道设施跨子片区广播及 `!pl.clipId` 恒真引发的提醒跨区误绑问题。
+  3. **S 型退距噪音缓冲 + 分贝对数衰减 + 官方空气质量底色**：高架与干道噪声按 `p1 + 0.42*p2 + 0.18*p3` 对数合成并去除重复轨道事件叠扣；空气质量严格按深圳市生态环境局公开公报/月报梯队静态接入（未单列精确小数的区保持 `null` 不编造），叠加周边制造业/货运走廊与督察记录微调。
+- **实测性能与门禁**：`envMetaByPlateId` 在引擎冷启动期一次性完成全部 117 片区预计算（总冷启动仅 `~33 ms`），运行期 `evaluateAll` 改为 O(1) 查表；复测 `node tools/bench_bus.cjs` 纯重算预算/评分 P50 为 `2.8 ms`（零退化），`build.cjs --check`、`build_web.cjs --check` 与 `node --test`（31 项）全绿。

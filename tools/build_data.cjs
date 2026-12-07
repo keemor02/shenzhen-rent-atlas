@@ -30,6 +30,9 @@ const streetPopSpec = readJson('sources/v3/street-population.json');
 const multiRentSpec = readJson('sources/v3/multi-source-rents.json');
 const noiseSpec = readJson('sources/v3/noise-corridors.json');
 const microCommSpec = readJson('sources/v3/micro-communities.json');
+const airQualitySpec = readJson('sources/v3/air-quality.json');
+const parksSpec = readJson('sources/v3/parks-waterfronts.json');
+const plateProfSpec = readJson('sources/v3/plate-profiles.json');
 const streetFeatures = readJson('sources/fine/streets.geojson').features || [];
 const atlasAsOf = [affSpec.asOf, base.listingCheckedAt, fine.asof]
   .filter(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))
@@ -856,21 +859,35 @@ for (const pl of plates) {
     .slice(0, 2);
 
   // Events, policies, facilities, risks mapped cleanly to this plate
+  // 注意：v2.3 起子片区已改为构建期预裁剪多边形（clipId 为 null），须用 pl.subdivided 判断拆分片区归属，防止跨片区误绑！
   const plateEvents = [...new Set([
     ...members.flatMap(m => m.eventIds),
-    ...events.filter(ev => ev.streetId === pl.streetId && (!pl.clipId || resolvePlateId(pl.streetId, ev.xy) === pl.id)).map(e => e.id),
+    ...events.filter(ev => ev.streetId === pl.streetId && (!pl.subdivided || resolvePlateId(pl.streetId, ev.xy) === pl.id)).map(e => e.id),
   ])];
   const platePolicies = [...new Set([
     ...members.flatMap(m => m.policyIds),
     ...(policiesData.policies || []).filter(pol => (pol.sites || []).some(site => site.streetId === pl.streetId)).map(p => p.id),
   ])];
+  const memberIdSet = new Set(members.map(m => m.id));
   const streetFacs = facilities.filter(f => f.streetId === pl.streetId);
-  const unlocatedStreetFacs = streetFacs.filter(f => !f.location?.gcj02);
+  const unlocatedStreetFacs = streetFacs.filter(f => {
+    if (f.location?.gcj02) return false;
+    if (!pl.subdivided) return true;
+    if ((f.hoodIds || []).some(hid => memberIdSet.has(hid))) return true;
+    const txt = `${f.name || ''} ${f.address || ''}`;
+    const shortKey = pl.name.split('·')[0].replace(/中心$/, '');
+    if (shortKey.length >= 2 && txt.includes(shortKey)) return true;
+    if (pl.station && pl.station.length >= 2 && txt.includes(pl.station)) return true;
+    return false;
+  });
   const osmNearFacs = facilities.filter(f => f.location?.gcj02 && meter(pl.coord, f.location.gcj02) <= 2200);
+  const nearCuratedPark = (parksSpec.parks || []).some(pk => meter(pl.coord, pk.coord) <= 1850)
+    || (parksSpec.waterfronts || []).some(wf => meter(pl.coord, wf.coord) <= 1850);
   const facCats = [...new Set([
     ...unlocatedStreetFacs.map(f => f.category),
     ...osmNearFacs.map(f => f.category),
     ...(nearbyMalls.length ? ['mall'] : []),
+    ...(nearCuratedPark ? ['park'] : []),
   ])];
 
   const plateRisks = [...new Set([
@@ -878,16 +895,23 @@ for (const pl of plates) {
     ...publicEvents.filter(pe => {
       const hitStation = (pe.near || []).some(st => stSet.has(st));
       const radius = pe.id === 'airport-noise' ? 4200 : 1800;
-      const hitCoord = meter(pe.coord, pl.coord) <= radius && (!pl.clipId || resolvePlateId(pl.streetId, project(pe.coord)) === pl.id || pe.id === 'airport-noise');
+      const hitCoord = meter(pe.coord, pl.coord) <= radius && (!pl.subdivided || resolvePlateId(pl.streetId, project(pe.coord)) === pl.id || pe.id === 'airport-noise');
       return hitStation || hitCoord;
     }).map(e => e.id),
   ])];
 
   const stCensus = streetCensusById.get(pl.streetId) || null;
+  const livingShare = plateProfSpec.streetLivingShare?.[pl.streetName] ?? 0.7;
+  const pProf = plateProfSpec.plates?.[pl.id] || { u: 'mature_mixed', c: 'balanced', d: 'mature_town' };
   const multiMatch = (multiRentSpec.entries || []).find(e => e.plateId === pl.id);
   pl.streetPop = stCensus?.pop ?? null;
   pl.streetAreaKm2 = stCensus?.areaKm2 ?? null;
   pl.streetDensity = stCensus?.density ?? null;
+  pl.livingShare = livingShare;
+  pl.builtDensity = stCensus ? Math.round(stCensus.pop / Math.max(0.5, stCensus.areaKm2 * livingShare)) : null;
+  pl.urbanTier = pProf.u;
+  pl.compactness = pProf.c;
+  pl.dailyTier = pProf.d;
   pl.multiSourceRents = multiMatch ? multiMatch.items : [];
   pl.unitPrice = unitPrice;
   pl.unitBasis = unitBasis;
@@ -954,9 +978,10 @@ for (const pl of plates) {
 }
 
 // 4. Natural terrain & fixed landmarks (pre-projected for instant rendering!)
+const restrictedWaterSet = new Set(parksSpec.restrictedWaterIds || []);
 const terrain = {
   mountains: geoSpec.mountains.map(m => ({ id: m.id, name: m.name, minZoom: m.minZoom, ...smoothClosedPath(m.coords) })),
-  water: geoSpec.water.map(w => ({ id: w.id, name: w.name, minZoom: w.minZoom, ...smoothClosedPath(w.coords) })),
+  water: geoSpec.water.map(w => ({ id: w.id, name: w.name, minZoom: w.minZoom, restricted: restrictedWaterSet.has(w.id), ...smoothClosedPath(w.coords) })),
   airport: { id: geoSpec.airport.id, name: geoSpec.airport.name, ...smoothClosedPath(geoSpec.airport.coords) },
 };
 
@@ -1108,6 +1133,12 @@ for (const pr of affordableProjects) addDest(pr.name, '保租房项目', pr.coor
 for (const p of places) {
   if (!p.isMarketProxy) addDest(p.shortName, p.kind || '小区/村', p.coord, p.district, p.id);
 }
+const MICRO_DEST_KIND = { modernEstate: '代表小区', oldEstate: '代表老小区', village: '代表城中村', apartment: '代表公寓', affordable: '保租住区' };
+const plateByIdTmp = new Map(plates.map(pl => [pl.id, pl]));
+for (const mc of microCommunities) {
+  const pl = plateByIdTmp.get(mc.plateId);
+  addDest(mc.name, MICRO_DEST_KIND[mc.housingType] || '代表住区', mc.coord, pl?.district || '', mc.plateId, [], mc.vibe || '');
+}
 for (const f of facilities) {
   if (f.location?.gcj02) addDest(f.name, f.category === 'mall' ? '商场' : f.category === 'school' ? '学校' : '配套', f.location.gcj02, '', f.id);
 }
@@ -1126,6 +1157,23 @@ const atlasV3 = {
   microCommunities,
   noiseCorridors,
   terrain,
+  greenSpaces: {
+    restrictedWaterIds: parksSpec.restrictedWaterIds || [],
+    waterfronts: (parksSpec.waterfronts || []).map(w => ({ id: w.id, name: w.name, coord: w.coord })),
+    parks: (parksSpec.parks || []).map(p => ({ id: p.id, name: p.name, coord: p.coord })),
+  },
+  airQuality: {
+    asOf: airQualitySpec.asOf,
+    sourceName: airQualitySpec.sourceName,
+    source: airQualitySpec.source,
+    citywide: airQualitySpec.citywide,
+    districts: airQualitySpec.districts,
+    coastalPlateIds: airQualitySpec.coastalPlateIds || [],
+    ecoCorePlateIds: airQualitySpec.ecoCorePlateIds || [],
+    urbanCorePlateIds: airQualitySpec.urbanCorePlateIds || [],
+    portTruckPlateIds: airQualitySpec.portTruckPlateIds || [],
+  },
+  urbanTierMeta: plateProfSpec.urbanTierMeta || {},
   landmarks,
   metroLines,
   events,

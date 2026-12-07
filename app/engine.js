@@ -270,7 +270,7 @@
     const destByName = new Map(atlas.destinations.map(d => [d.name, d]));
     const locatedFacilities = (atlas.facilities || []).filter(f => validCoord(f.location?.gcj02) && osmURL(f));
 
-    // 启动期一次性预计算 117 片区的自然绿化（山体/水库邻近度）与高架噪声带邻近度，避免 evaluateAll 重复几何计算
+    // 启动期一次性预计算 117 片区的五维「甜点区 + 边际递减」宜居环境分与三维生活便利分（evaluateAll 期 O(1) 查表零开销）
     const envMetaByPlateId = (() => {
       const map = new Map();
       const westSt = (atlas.stations || []).find(s => s[0] === '宝安中心');
@@ -278,22 +278,23 @@
       const metersPerUnit = (westSt && eastSt && eastSt[3][0] !== westSt[3][0])
         ? 102700 / ((eastSt[1] - westSt[1]) / (eastSt[3][0] - westSt[3][0]))
         : 135.2;
-      const parsePathBox = str => {
+      const parsePathPts = str => {
         const nums = (String(str || '').match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (let i = 0; i + 1 < nums.length; i += 2) {
-          if (nums[i] < x0) x0 = nums[i];
-          if (nums[i] > x1) x1 = nums[i];
-          if (nums[i + 1] < y0) y0 = nums[i + 1];
-          if (nums[i + 1] > y1) y1 = nums[i + 1];
-        }
-        return x0 < Infinity ? [x0, y0, x1, y1] : null;
+        const pts = [];
+        for (let i = 0; i + 1 < nums.length; i += 2) pts.push([nums[i], nums[i + 1]]);
+        return pts;
       };
-      const boxDistM = (xy, b) => {
-        if (!xy || !b) return Infinity;
-        const dx = Math.max(b[0] - xy[0], 0, xy[0] - b[2]);
-        const dy = Math.max(b[1] - xy[1], 0, xy[1] - b[3]);
-        return Math.hypot(dx, dy) * metersPerUnit;
+      const polyDistM = (xy, pts) => {
+        if (!xy || !pts || !pts.length) return Infinity;
+        let best = Infinity;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+          const t = l2 > 0 ? Math.max(0, Math.min(1, ((xy[0] - a[0]) * dx + (xy[1] - a[1]) * dy) / l2)) : 0;
+          const d = Math.hypot(xy[0] - (a[0] + t * dx), xy[1] - (a[1] + t * dy)) * metersPerUnit;
+          if (d < best) best = d;
+        }
+        return best;
       };
       const ptSegM = (p, a0, b0) => {
         const ax = a0[0] * 102700, ay = a0[1] * 110850;
@@ -304,21 +305,133 @@
         const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
         return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
       };
-      const mtns = (atlas.terrain?.mountains || []).map(m => ({ name: m.name, box: parsePathBox(m.p) })).filter(m => m.box);
-      const wtrs = (atlas.terrain?.water || []).map(w => ({ name: w.name, box: parsePathBox(w.p) })).filter(w => w.box);
+
+      const URBAN_SCORE = {
+        garden_prime: 92, modern_planned: 81, mature_mixed: 72,
+        village_dense: 55, ind_town: 49, ind_village: 43,
+      };
+      const COMPACT_MULT = {
+        garden_low: 0.56, spacious: 0.76, balanced: 1.0,
+        semi_crowded: 1.28, crowded: 1.55, ultra_village: 2.15, sparse: 0.30,
+      };
+      const AMBIENT_QUIET = {
+        garden_prime: 94, modern_planned: 89, mature_mixed: 84,
+        village_dense: 73, ind_town: 71, ind_village: 70,
+      };
+      const DAILY_CONV_BASE = {
+        mature_core: 87, mature_town: 81, planned_growing: 68, remote_sparse: 55,
+      };
+
+      // 甜点钟形曲线：约 0.8–1.55 万/km² 获最高舒适分；过疏远郊不额外暴利加分；偏密缓坡、极密软保底
+      const calcSpaceScore = effD => {
+        if (!Number.isFinite(effD) || effD <= 0) return 76;
+        if (effD >= 8000 && effD <= 15500) {
+          const r = Math.abs(effD - 11500) / 4000;
+          return Math.round(92 - 4 * Math.min(1, r * r));
+        }
+        if (effD < 8000) return Math.round(68 + 20 * Math.pow(effD / 8000, 0.70));
+        if (effD <= 26000) return Math.round(88 - 25 * Math.pow((effD - 15500) / 10500, 0.85));
+        return Math.round(44 + 19 * Math.exp(-(effD - 26000) / 11000));
+      };
+
+      const aq = atlas.airQuality || {};
+      const aqCoastal = new Set(aq.coastalPlateIds || []);
+      const aqEcoCore = new Set(aq.ecoCorePlateIds || []);
+      const aqUrbanCore = new Set(aq.urbanCorePlateIds || []);
+      const aqPortTruck = new Set(aq.portTruckPlateIds || []);
+      const calcAirBase = pl => {
+        const dInfo = aq.districts?.[pl.district];
+        if (!dInfo) return 82;
+        if (aqPortTruck.has(pl.id)) return 83;
+        if (aqCoastal.has(pl.id) && dInfo.coastalScore) return dInfo.coastalScore;
+        if (aqEcoCore.has(pl.id) && dInfo.ecoCoreScore) return dInfo.ecoCoreScore;
+        if (aqUrbanCore.has(pl.id) && dInfo.urbanCoreScore) return dInfo.urbanCoreScore;
+        return dInfo.baseScore || 82;
+      };
+
+      const mtns = (atlas.terrain?.mountains || []).map(m => ({ name: m.name, pts: parsePathPts(m.p) })).filter(m => m.pts.length >= 3);
+      const restrictedWaterIds = new Set(atlas.greenSpaces?.restrictedWaterIds || ['wtr-tiegang', 'wtr-xili', 'wtr-shiyan', 'wtr-shenzhen']);
+      const wtrs = (atlas.terrain?.water || []).map(w => ({
+        id: w.id, name: w.name, restricted: Boolean(w.restricted || restrictedWaterIds.has(w.id)), pts: parsePathPts(w.p),
+      })).filter(w => w.pts.length >= 3);
+      const waterfronts = atlas.greenSpaces?.waterfronts || [];
+      const curatedParks = atlas.greenSpaces?.parks || [];
+      const mallLandmarks = (atlas.landmarks || []).filter(l => l.kind === 'mall' && validCoord(l.coord));
       const corridors = (atlas.noiseCorridors || []).filter(nc => Array.isArray(nc.coords) && nc.coords.length >= 2);
+      const asOfStr = String(atlas.asOf || '2026-11-25');
+
       for (const pl of atlas.plates || []) {
+        const uTier = pl.urbanTier || 'mature_mixed';
+        const cTier = pl.compactness || 'balanced';
+        const dTier = pl.dailyTier || 'mature_town';
+        const envPros = [], envCons = [];
+
+        // 1) 城市面貌与居住纯粹度 (30%)
+        const urbanSc = URBAN_SCORE[uTier] ?? 72;
+        if (uTier === 'garden_prime') envPros.push('花园品质住区');
+        else if (uTier === 'modern_planned') envPros.push('次新整洁街区');
+        else if (uTier === 'ind_village') envCons.push('厂房城中村混杂');
+        else if (uTier === 'ind_town') envCons.push('产城村镇混杂');
+        else if (uTier === 'village_dense') envCons.push('城中村密集');
+
+        // 2) 居住松紧度 / 建成生活区密度甜点曲线 (20%)
+        const rawD = pl.builtDensity ?? pl.streetDensity ?? districtDensityByName.get(pl.district) ?? 14000;
+        const effD = Math.round(rawD * (COMPACT_MULT[cTier] || 1));
+        const spaceSc = calcSpaceScore(effD);
+        if (spaceSc >= 86) envPros.push('居住松紧适中');
+        else if (effD >= 26000 && uTier !== 'garden_prime' && uTier !== 'modern_planned') envCons.push('楼栋密度偏高');
+
+        // 3) 可达公园与亲水绿道（强边际递减；一级水源封闭水库不加亲水分）(20%)
         let nearMountain = null, nearMtnM = Infinity;
         for (const m of mtns) {
-          const dm = boxDistM(pl.xy, m.box);
+          const dm = polyDistM(pl.xy, m.pts);
           if (dm < nearMtnM) { nearMtnM = dm; nearMountain = m.name; }
         }
-        let nearWater = null, nearWtrM = Infinity;
+        let nearWater = null, nearWtrM = Infinity, nearWaterRestricted = false;
         for (const w of wtrs) {
-          const dw = boxDistM(pl.xy, w.box);
-          if (dw < nearWtrM) { nearWtrM = dw; nearWater = w.name; }
+          const dw = polyDistM(pl.xy, w.pts);
+          if (dw < nearWtrM) { nearWtrM = dw; nearWater = w.name; nearWaterRestricted = w.restricted; }
         }
+        const gAssets = [];
+        if (validCoord(pl.coord)) {
+          for (const wf of waterfronts) {
+            const dm = meter(pl.coord, wf.coord);
+            if (dm <= 1850) {
+              const u = dm <= 850 ? 1.0 : dm <= 1350 ? 0.82 : 0.60;
+              gAssets.push({ u, name: wf.name, kind: 'waterfront', dm });
+            }
+          }
+          for (const pk of curatedParks) {
+            const dm = meter(pl.coord, pk.coord);
+            if (dm <= 1850) {
+              const u = dm <= 750 ? 0.94 : dm <= 1250 ? 0.72 : 0.48;
+              gAssets.push({ u, name: pk.name, kind: 'park', dm });
+            }
+          }
+        }
+        if (!gAssets.length && (pl.facCats || []).includes('park')) {
+          gAssets.push({ u: 0.68, name: '社区公园绿地', kind: 'park', dm: 900 });
+        }
+        if (nearWtrM <= 1300 && !nearWaterRestricted) {
+          gAssets.push({ u: 0.55, name: `${nearWater}绿道`, kind: 'trail', dm: nearWtrM });
+        }
+        if (nearMtnM <= 1500 && uTier !== 'ind_village' && uTier !== 'ind_town') {
+          gAssets.push({ u: 0.42, name: nearMountain, kind: 'mountain', dm: nearMtnM });
+        }
+        gAssets.sort((a, b) => b.u - a.u || a.dm - b.dm);
+        const greenU = (gAssets[0]?.u || 0) + 0.25 * (gAssets[1]?.u || 0) + 0.10 * (gAssets[2]?.u || 0);
+        const greenSc = Math.min(95, Math.round(48 + 40 * Math.min(1, greenU) + 7 * Math.max(0, Math.min(1, greenU - 0.9))));
+        if (gAssets[0]) {
+          envPros.push(gAssets[0].name.startsWith('近') ? gAssets[0].name : `近${gAssets[0].name.replace(/\(.*\)/, '')}`);
+        }
+        if (nearMtnM <= 1500 && uTier !== 'ind_village' && uTier !== 'ind_town' && !envPros.some(s => s.includes(nearMountain))) {
+          envPros.push(`近${nearMountain}`);
+        }
+
+        // 4) 安静度（S型退距缓冲 + 分贝对数衰减，避免多高架线性叠死）(15%)
         const noises = [];
+        const noiseDrops = [];
+        let hasElevatedCorridor = false;
         if (validCoord(pl.coord)) {
           for (const nc of corridors) {
             let bestM = Infinity;
@@ -326,18 +439,125 @@
               const dm = ptSegM(pl.coord, nc.coords[i], nc.coords[i + 1]);
               if (dm < bestM) bestM = dm;
             }
-            if (bestM <= 700) {
-              noises.push({ id: nc.id, short: nc.short, kind: nc.kind, meters: Math.round(bestM), penalty: nc.severity === 'high' ? 8 : 5, label: nc.short });
-            } else if (bestM <= 1100 && nc.severity === 'high') {
-              noises.push({ id: nc.id, short: nc.short, kind: nc.kind, meters: Math.round(bestM), penalty: 4, label: `邻${nc.short}` });
+            if (nc.kind === 'elevated_rail') {
+              if (bestM <= 750) {
+                hasElevatedCorridor = true;
+                let p = bestM < 120
+                  ? ((uTier === 'garden_prime' || uTier === 'modern_planned') ? 9 : (uTier === 'mature_mixed' ? 12 : 16))
+                  : Math.round(12 * (1 - (bestM - 120) / 630));
+                if (nc.severity !== 'high') p = Math.round(p * 0.78);
+                if (p > 0) {
+                  noises.push({ id: nc.id, short: nc.short, kind: nc.kind, meters: Math.round(bestM), penalty: p, label: bestM <= 500 ? nc.short : `邻${nc.short}` });
+                  noiseDrops.push(p);
+                }
+              }
+            } else if (bestM <= 850) {
+              const sev = nc.severity === 'high' ? 1.0 : 0.72;
+              let p = 0;
+              if (bestM <= 180) p = Math.round(16 * sev);
+              else if (bestM <= 450) p = Math.round((8 + 8 * (450 - bestM) / 270) * sev);
+              else p = Math.round((3 + 5 * (850 - bestM) / 400) * sev);
+              if (p > 0) {
+                noises.push({ id: nc.id, short: nc.short, kind: nc.kind, meters: Math.round(bestM), penalty: p, label: bestM <= 500 ? nc.short : `邻${nc.short}` });
+                noiseDrops.push(p);
+              }
             }
           }
           noises.sort((a, b) => b.penalty - a.penalty || a.meters - b.meters);
         }
+        for (const n of noises.slice(0, 2)) {
+          if (n.penalty >= 6) envCons.push(`${n.label}噪声`);
+        }
+
+        const plateRiskObjs = (pl.riskIds || []).map(id => riskById.get(id)).filter(Boolean);
+        let airEventDrop = 0;
+        for (const rk of plateRiskObjs) {
+          if (rk.until && String(rk.until) < asOfStr) continue; // 已过公示期的短期围挡不扣长期宜居分
+          const kind = rk.kind || '';
+          if (/废气|异味/.test(kind)) {
+            const moved = /已搬离/.test(rk.status || '');
+            airEventDrop += moved ? 8 : 15;
+            envCons.push(`污染·${kind}`);
+          } else if (/机场/.test(kind)) {
+            const ad = validCoord(pl.coord) && validCoord(rk.coord) ? meter(pl.coord, rk.coord) : 2500;
+            noiseDrops.push(ad <= 2600 ? 16 : 9);
+            envCons.push('航空噪声');
+          } else if (/轨道噪声/.test(kind)) {
+            noiseDrops.push(hasElevatedCorridor ? 3 : 10);
+            if (!hasElevatedCorridor) envCons.push('轨道噪声');
+          } else if (/铁路枢纽/.test(kind)) {
+            noiseDrops.push(6);
+            envCons.push('高铁枢纽客流');
+          } else if (/生活噪声/.test(kind)) {
+            noiseDrops.push(4);
+            envCons.push('晚间广场声响');
+          } else if (/施工/.test(kind)) {
+            noiseDrops.push(4);
+            envCons.push('局部施工绕行');
+          }
+        }
+        noiseDrops.sort((a, b) => b - a);
+        const totalNoiseDrop = (noiseDrops[0] || 0) + 0.42 * (noiseDrops[1] || 0) + 0.18 * (noiseDrops[2] || 0);
+        const quietSc = Math.max(40, Math.round((AMBIENT_QUIET[uTier] ?? 80) - totalNoiseDrop));
+
+        // 5) 空气质量与微环境（市生态环境局公开监测底色 + 工业/货运扬尘/废气通报修正）(15%)
+        let airSc = calcAirBase(pl);
+        if (uTier === 'ind_village') airSc -= 9;
+        else if (uTier === 'ind_town') airSc -= 5;
+        if (noises.some(n => n.meters <= 550 && /107国道|广深高速|松白路|机荷高速|沿江高速|龙大高速/.test(n.short))) {
+          airSc -= 4;
+        }
+        airSc = Math.max(46, Math.min(94, Math.round(airSc - airEventDrop)));
+        if (airSc >= 88 && envPros.length < 3) envPros.push('空气优级');
+        else if (airSc <= 65 && !envCons.some(c => c.startsWith('污染·'))) envCons.push('工业货车微环境');
+
+        const estEnvScore = bound(Math.round(
+          0.30 * urbanSc + 0.20 * spaceSc + 0.20 * greenSc + 0.15 * quietSc + 0.15 * airSc
+        ));
+
+        // 生活便利三维甜点模型：地铁通达(40%) + 日常烟火配套(35%) + 大型商圈(25%)
+        const convPros = [], convCons = [];
+        const lines = pl.lines || [];
+        const lc = lines.length;
+        const railConv = lc === 0 ? 38 : lc === 1 ? 76 : lc === 2 ? 88 : lc === 3 ? 93 : 96;
+        if (lc >= 2) convPros.push(`${lc}条地铁`);
+        else if (lc === 1) convPros.push('地铁直达');
+        else convCons.push('暂无直达地铁');
+
+        const fSet = new Set(pl.facCats || []);
+        let verFac = 0;
+        for (const fk of ['health', 'school', 'supermarket', 'market']) {
+          if (fSet.has(fk)) verFac++;
+        }
+        const dailyConv = Math.min(94, (DAILY_CONV_BASE[dTier] ?? 80) + (lc >= 2 ? 2 : 0) + Math.min(4, verFac));
+        if (dailyConv >= 84) convPros.push('日常配套成熟');
+        else if (dailyConv <= 60) convCons.push('社区底商偏少');
+
+        const nearMalls = validCoord(pl.coord)
+          ? mallLandmarks.map(m => ({ name: m.name, meters: Math.round(meter(pl.coord, m.coord)) }))
+              .filter(m => m.meters <= 2000)
+              .sort((a, b) => a.meters - b.meters)
+          : (pl.malls || []);
+        const mallConv = nearMalls.length >= 2 ? 95 : nearMalls.length === 1 ? (nearMalls[0].meters <= 1200 ? 86 : 79) : (fSet.has('mall') ? 80 : 56);
+        if (nearMalls.length >= 2) convPros.unshift(`多商圈(${nearMalls[0].name}等)`);
+        else if (nearMalls.length === 1) convPros.unshift(`近${nearMalls[0].name}`);
+        else if (fSet.has('mall')) convPros.unshift('近大型商场');
+        else convCons.push('周边缺大商场');
+
+        const estConvScore = bound(Math.round(0.40 * railConv + 0.35 * dailyConv + 0.25 * mallConv));
+
         map.set(pl.id, {
           nearMountain: nearMtnM <= 1800 ? { name: nearMountain, meters: Math.round(nearMtnM) } : null,
-          nearWater: nearWtrM <= 1500 ? { name: nearWater, meters: Math.round(nearWtrM) } : null,
+          nearWater: (nearWtrM <= 1500 && !nearWaterRestricted) ? { name: nearWater, meters: Math.round(nearWtrM) } : null,
+          restrictedWater: (nearWtrM <= 1500 && nearWaterRestricted) ? nearWater : null,
           noises,
+          estEnvScore,
+          estConvScore,
+          envPros,
+          envCons,
+          convPros,
+          convCons,
+          subScores: { urban: urbanSc, space: spaceSc, green: greenSc, quiet: quietSc, air: airSc },
         });
       }
       return map;
@@ -931,40 +1151,13 @@
         verified: false,
       };
 
-      // 3. 宜居环境分（实看房源星评 > 笔记星评 > 七普密度 + 公园/山体/水库绿化 - 高架噪声带 - 工业污染与公开避坑）
-      const envMeta = envMetaByPlateId.get(pl.id) || { nearMountain: null, nearWater: null, noises: [] };
-      const envPros = [], envCons = [];
-      let estEnvSc = 66;
-      const d = row.density;
-      if (Number.isFinite(d)) {
-        if (d < 8000) { estEnvSc += 14; envPros.push(`低密 ${(d / 10000).toFixed(2)}万/km²`); }
-        else if (d < 15000) { estEnvSc += 6; envPros.push(`密度适中`); }
-        else if (d < 22000) { estEnvSc -= 5; envCons.push(`偏密 ${(d / 10000).toFixed(2)}万/km²`); }
-        else { estEnvSc -= 12; envCons.push(`高密 ${(d / 10000).toFixed(2)}万/km²`); }
-      }
-      let greenBonus = 0;
-      const hasPark = facCats.has('park') || (row.nearbyFacs || []).some(f => f.category === 'park' && f.meters <= 1800);
-      if (hasPark) { greenBonus += 7; envPros.push('近公园绿地'); }
-      if (envMeta.nearMountain) { greenBonus += 6; envPros.push(`近${envMeta.nearMountain.name}`); }
-      if (envMeta.nearWater) { greenBonus += 4; envPros.push(`近${envMeta.nearWater.name}`); }
-      estEnvSc += Math.min(14, greenBonus);
-
-      let noisePen = 0;
-      for (const n of envMeta.noises || []) {
-        noisePen += n.penalty;
-        if (envCons.length < 4) envCons.push(`${n.label}噪声`);
-      }
-      estEnvSc -= Math.min(12, noisePen);
-
-      let riskPen = 0;
-      for (const rk of row.risks || []) {
-        const isPollution = /废气|异味/.test(rk.kind || '');
-        const isNoiseRisk = /噪声|机场/.test(rk.kind || '');
-        riskPen += isPollution ? 11 : isNoiseRisk ? 8 : 5;
-        envCons.push(isPollution ? `污染·${rk.kind}` : rk.kind);
-      }
-      estEnvSc -= Math.min(22, riskPen);
-      const estEnvScore = bound(Math.round(estEnvSc));
+      // 3. 宜居环境分（实看房源星评 > 笔记星评 > 启动期预计算的五维甜点曲线客观分：城市面貌30% + 居住松紧20% + 可达公园亲水20% + 安静度15% + 空气微环境15%）
+      const envMeta = envMetaByPlateId.get(pl.id) || {
+        estEnvScore: 68, estConvScore: 68, envPros: [], envCons: [], convPros: [], convCons: [], subScores: null,
+      };
+      const envPros = envMeta.envPros;
+      const envCons = envMeta.envCons;
+      const estEnvScore = envMeta.estEnvScore;
       const envSummary = [...envPros.slice(0, 2), ...envCons.slice(0, 2)].join(' · ') || '看房后自动替换为实测分';
 
       const roomComfortStars = plateRooms.flatMap(r => [r.stars?.light, r.stars?.quiet, r.stars?.appliance]).filter(n => Number.isInteger(n));
@@ -975,7 +1168,7 @@
           why: `实看 ${plateRooms.length} 套房源均分（采光/隔音/水电）`,
           score: bound(Math.round(avg * 20)),
           estimated: false, verified: true, stars: Number(avg.toFixed(1)),
-          pros: envPros, cons: envCons,
+          pros: envPros, cons: envCons, subScores: envMeta.subScores,
         };
       } else if (Number.isInteger(entry?.environment)) {
         dims.environment = {
@@ -983,7 +1176,7 @@
           why: `看房笔记实评${entry.observed ? ' · ' + entry.observed : ''}`,
           score: bound(entry.environment * 20),
           estimated: false, verified: true, stars: entry.environment,
-          pros: envPros, cons: envCons,
+          pros: envPros, cons: envCons, subScores: envMeta.subScores,
         };
       } else {
         dims.environment = {
@@ -991,32 +1184,14 @@
           why: `预估 · ${envSummary}`,
           score: estEnvScore,
           estimated: true, verified: false, stars: null,
-          pros: envPros, cons: envCons,
+          pros: envPros, cons: envCons, subScores: envMeta.subScores,
         };
       }
 
-      // 4. 生活便利分（实看步行/生活星评 > 笔记星评 > 商圈商场+地铁线+核验配套客观预估）
-      const convPros = [], convCons = [];
-      let estConvSc = 52;
-      if ((pl.malls?.length || 0) >= 2) { estConvSc += 18; convPros.push(`多商圈(${pl.malls[0].name}等)`); }
-      else if (pl.malls?.length === 1) { estConvSc += 12; convPros.push(`近${pl.malls[0].name}`); }
-      else if (facCats.has('mall')) { estConvSc += 11; convPros.push('近大型商圈'); }
-      else { convCons.push('周边缺大商圈'); }
-      if (lines.length) {
-        estConvSc += Math.min(18, lines.length * 7);
-        convPros.push(`${lines.length}条地铁`);
-      } else {
-        convCons.push('暂无直达地铁');
-      }
-      let extraFac = 0;
-      for (const fk of ['health', 'school', 'supermarket', 'market']) {
-        if (facCats.has(fk)) extraFac++;
-      }
-      if (extraFac) {
-        estConvSc += Math.min(12, extraFac * 4);
-        convPros.push('生活配套全');
-      }
-      const estConvScore = bound(Math.round(estConvSc));
+      // 4. 生活便利分（实看步行/生活星评 > 笔记星评 > 启动期预计算的三维边际递减分：地铁40% + 日常配套35% + 商圈25%）
+      const convPros = envMeta.convPros;
+      const convCons = envMeta.convCons;
+      const estConvScore = envMeta.estConvScore;
 
       const roomConvStars = plateRooms.flatMap(r => [r.stars?.walk, r.stars?.life]).filter(n => Number.isInteger(n));
       if (roomConvStars.length) {
@@ -1039,7 +1214,7 @@
       } else {
         dims.convenience = {
           value: `${estConvScore}分`,
-          why: `预估 · ${convPros.join(' · ') || '基础生活配套'}`,
+          why: `预估 · ${convPros.slice(0, 3).join(' · ') || '基础生活配套'}`,
           score: estConvScore,
           estimated: true, verified: false, stars: null,
           pros: convPros, cons: convCons,
@@ -1062,7 +1237,7 @@
       if (row.arbitrage.status === 'opportunity') highlights.push('↘可捡漏');
       else if (dims.rent.score >= 80) highlights.push('租金友好');
       if (dims.environment.verified) highlights.push(`实看${dims.environment.stars}★`);
-      else if (row.density != null && row.density < 8000) highlights.push('低密舒适');
+      else if (dims.environment.score >= 82) highlights.push(pl.urbanTier === 'garden_prime' ? '花园宜居' : '环境舒适');
       else if (facCats.has('park')) highlights.push('近公园');
       if (pl.malls?.length) highlights.push(`近${pl.malls[0].name}`);
       else if (lines.length >= 2) highlights.push(`${lines.length}线地铁`);

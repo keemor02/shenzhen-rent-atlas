@@ -1,0 +1,42 @@
+{
+  "asOf": "2026-11-25",
+  "sourceName": "深圳市生态环境局 · 《2025年深圳市生态环境状况公报》与《2026年10月深圳市环境空气质量状况通报》",
+  "source": "https://meeb.sz.gov.cn/",
+  "dailySource": "https://meeb.sz.gov.cn/szssthjjwzgkml/szssthjjwzgkml/qt/hjzl/kqzlrbyyb/content/post_13048385.html",
+  "note": "严格保留市生态环境局公开统计粒度：全市2025年AQI优良率97.5%、PM2.5年均16.8μg/m³（各区14–18μg/m³），2026年1—10月PM2.5累计均值16μg/m³。未单列精确小数的行政区保持 pm25Annual2025 为 null，不编造插值；评分以官方通报梯队为底色，再叠加周边重工业带、货运干道扬尘及公开环保督察废气记录做微环境修正。",
+  "citywide": {
+    "aqiGoodRate2025": 97.5,
+    "pm25Annual2025": 16.8,
+    "districtPm25Range2025": [14, 18],
+    "pm25JanOct2026": 16,
+    "oct2026GoodDays": 29,
+    "oct2026TotalDays": 31
+  },
+  "districts": {
+    "大鹏新区": { "tier": "coastal_best", "baseScore": 93, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["葵涌", "南澳"], "summary": "东部山海生态区，常年位列全市PM2.5浓度最低第一梯队" },
+    "盐田区":   { "tier": "coastal_best", "baseScore": 92, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["盐田"], "summary": "东部滨海生态优级区（盐田港区后方集装箱疏港通道局部受货柜车尾气微调）" },
+    "罗湖区":   { "tier": "eco_good",     "baseScore": 88, "pm25Annual2025": 14.4, "aqiGoodRate2025": 99.2, "stations": ["洪湖"], "summary": "背靠梧桐山生态廊道，2025年区公报优良率99.2%、PM2.5年均14.4μg/m³" },
+    "坪山区":   { "tier": "eco_good",     "baseScore": 87, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["坪山"], "summary": "马峦山生态基底良好，官方月报常居PM2.5较低梯队（工业园片区按微环境修正）" },
+    "福田区":   { "tier": "urban_good",   "baseScore": 86, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["通心岭"], "summary": "中心城区无重工业污染源，空气常年稳定优级" },
+    "南山区":   { "tier": "urban_good",   "baseScore": 84, "coastalScore": 88, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["华侨城", "南海"], "summary": "南部蛇口/深圳湾海风扩散极佳，北部走廊受干道及施工扬尘微调" },
+    "龙岗区":   { "tier": "mixed_good",   "baseScore": 80, "ecoCoreScore": 84, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["横岗", "龙城"], "summary": "中心城/大运生态走廊空气优良，西部与东部制造业街镇略受产业交通影响" },
+    "光明区":   { "tier": "west_fair",    "baseScore": 79, "ecoCoreScore": 82, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["光明"], "summary": "科学城东侧山林碧道扩散较好，西侧传统工业街镇与干道PM2.5在全市相对偏高（仍优级达标）" },
+    "龙华区":   { "tier": "west_fair",    "baseScore": 79, "ecoCoreScore": 81, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["民治", "观澜"], "summary": "内陆盆地通道叠加产业与车流，大气背景略弱于沿海区（仍优于国标一级线）" },
+    "宝安区":   { "tier": "west_fair",    "baseScore": 78, "coastalScore": 84, "urbanCoreScore": 81, "pm25Annual2025": null, "aqiGoodRate2025": null, "stations": ["西乡", "福永", "沙井", "松岗"], "summary": "前海湾滨海片区海风通透，中北部制造业与货运走廊需留意局部扬尘与园区废气" }
+  },
+  "coastalPlateIds": [
+    "st-440305005000", "p-seaworld", "p-huaguoshan", "p-houhai", "p-hongshuwan", "p-oct", "p-qianhai", "p-qianwan",
+    "p-baozhong", "p-bihai"
+  ],
+  "ecoCorePlateIds": [
+    "p-dayun", "p-longgangcenter",
+    "st-440311003000", "p-fenghuangcheng", "p-guangmingcheng", "p-guangmingdajie",
+    "p-hongshan", "p-minzhi", "p-minle", "p-longsheng"
+  ],
+  "urbanCorePlateIds": [
+    "p-fanshen", "p-lingzhi", "p-xixiang", "p-pingzhou"
+  ],
+  "portTruckPlateIds": [
+    "st-440308002000"
+  ]
+}

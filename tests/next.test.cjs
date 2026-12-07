@@ -662,10 +662,10 @@ test('v2.4 UX & livability dimensions: multi-factor environment score, 更多 po
   const xl = byName('西丽中心');
   const szn = byName('深圳北·民治');
   const ht = byName('后亭·步涌');
-  assert.ok(dh?.fit?.dimensions?.environment?.score >= 82, `东湖 (梧桐山+水库+低密) should score >=82 on livability, got ${dh?.fit?.dimensions?.environment?.score}`);
+  assert.ok(dh?.fit?.dimensions?.environment?.score >= 82, `东湖 (梧桐山+绿道+优级空气) should score >=82 on livability, got ${dh?.fit?.dimensions?.environment?.score}`);
   assert.ok(dh.fit.dimensions.environment.pros.some(s => s.includes('梧桐山')), '东湖 environment pros should cite nearby 梧桐山');
-  assert.ok(xl?.fit?.dimensions?.environment?.pros.some(s => s.includes('公园') || s.includes('塘朗山')), '西丽中心 environment pros should cite green/mountain assets');
-  assert.ok(szn?.fit?.dimensions?.environment?.score < 50, `深圳北·民治 (multi-elevated noise + rail hub) should score <50 on livability, got ${szn?.fit?.dimensions?.environment?.score}`);
+  assert.ok(xl?.fit?.dimensions?.environment?.pros.some(s => s.includes('公园') || s.includes('生态长廊') || s.includes('塘朗山')), '西丽中心 environment pros should cite green/mountain assets');
+  assert.ok(szn?.fit?.dimensions?.environment?.score <= 65, `深圳北·民治 (multi-elevated noise + rail hub + dense village) should stay <=65 on livability, got ${szn?.fit?.dimensions?.environment?.score}`);
   assert.ok(szn.fit.dimensions.environment.cons.some(s => s.includes('噪声')), '深圳北·民治 environment cons should explicitly cite elevated noise corridors');
   assert.ok(ht?.fit?.dimensions?.environment?.cons.some(s => s.includes('污染')), '后亭·步涌 environment cons should explicitly cite industrial pollution');
   assert.equal(xl.fit.livable.score, Math.round((xl.fit.dimensions.environment.score + xl.fit.dimensions.convenience.score) / 2), 'Combined livable (品质) score must average environment & convenience');
@@ -702,4 +702,63 @@ test('v2.4 UX & livability dimensions: multi-factor environment score, 更多 po
   assert.match(css, /\.nx-line-chips\.is-switcher\s*\{[^}]*flex-wrap:\s*wrap;/, 'Line panel metro switcher must wrap so desktop mouse users can click all 16 lines');
   assert.match(ui, /data-line-scroll/, 'Compact metro strip must provide clickable left/right scroll arrows');
   assert.match(ui, /strip\.scrollLeft\s*\+=\s*ev\.deltaY/, 'Compact metro strip must support desktop mouse-wheel horizontal scrolling');
+});
+
+test('v2.5 citywide data expansion: 100% rail-served plates have micro-communities, 880+ destinations, 20+ noise corridors & community search/quick-log', () => {
+  const { engine } = bootNext();
+
+  // 1. All rail-served plates (112/112 across all 10 districts) must carry representative micro-communities
+  const railPlates = atlas.plates.filter(p => p.station);
+  const coveredRail = railPlates.filter(p => (p.microIds || []).length > 0);
+  assert.equal(coveredRail.length, railPlates.length, `All ${railPlates.length} rail-served plates must have representative micro-communities`);
+  assert.ok(atlas.microCommunities.length >= 250, `Expected >=250 microCommunities, got ${atlas.microCommunities.length}`);
+  assert.ok(atlas.destinations.length >= 880, `Expected >=880 destinations, got ${atlas.destinations.length}`);
+  assert.ok(atlas.noiseCorridors.length >= 20, `Expected >=20 noise corridors, got ${atlas.noiseCorridors.length}`);
+
+  // 2. Newly added iconic workplaces, universities, hospitals & estates resolve cleanly across all 10 districts
+  for (const q of ['比亚迪全球总部', '香港中文大学（深圳）', '中山大学（深圳校区）', 'K11 ECOAST（太子湾）', '保利上城', '百仕达花园', '龙光玖龙台', '宏发世纪城', '大冲城市花园', '星河时代']) {
+    const d = engine.resolveDestination(q);
+    assert.ok(d && Array.isArray(d.coord) && d.coord.length === 2, `Should resolve v2.5 destination/community: ${q}`);
+  }
+
+  // 3. UI wires community-direct search & one-click 记这套 room form prefill
+  const ui = read('app/next/next-ui.js');
+  assert.match(ui, /小区 \/ 住区直达/, 'Omni search must include direct residential community results');
+  assert.match(ui, /nx-micro-log-btn[\s\S]*?data-prefill-type/, 'Micro-community rows must expose one-click 记这套 prefill button');
+});
+
+test('v2.5.1 sweet-spot & diminishing-returns livability calibration: urban interface, built-up density, restricted reservoirs & official air quality', () => {
+  const { store, engine } = bootNext();
+  const ev = engine.evaluateAll(store.state, store);
+  const envOf = id => ev.plateRowById.get(id)?.fit?.dimensions?.environment;
+
+  // 1. Official air quality dataset & restricted drinking-water reservoir flags are present without fabricated decimals
+  assert.equal(atlas.airQuality?.citywide?.aqiGoodRate2025, 97.5);
+  assert.equal(atlas.airQuality?.districts?.['罗湖区']?.pm25Annual2025, 14.4);
+  assert.equal(atlas.airQuality?.districts?.['宝安区']?.pm25Annual2025, null, 'Unpublished district exact decimals must stay null');
+  for (const wId of ['wtr-xili', 'wtr-shiyan', 'wtr-tiegang', 'wtr-shenzhen']) {
+    const w = atlas.terrain.water.find(x => x.id === wId);
+    assert.equal(w?.restricted, true, `${wId} must be flagged as restricted Level-1 drinking-water protection reservoir`);
+  }
+
+  // 2. Benchmark gradient alignment across all 5 urban tiers (eliminating mountain/reservoir low-density distortion & restoring core garden plates)
+  for (const id of ['p-xiangmihu', 'p-oct', 'st-440305005000', 'p-seaworld', 'p-houhai']) {
+    const sc = envOf(id).score;
+    assert.ok(sc >= 87 && sc <= 93, `Prime garden/waterfront plate ${id} should score 87..93, got ${sc}`);
+  }
+  assert.ok(envOf('p-baozhong').score >= 81 && envOf('p-baozhong').score <= 86, `宝安中心 should recover to 81..86, got ${envOf('p-baozhong').score}`);
+  assert.ok(envOf('p-fenghuangcheng').score >= 79 && envOf('p-fenghuangcheng').score <= 85, `光明凤凰城 should sit in sweet-spot 79..85, got ${envOf('p-fenghuangcheng').score}`);
+  assert.ok(envOf('st-440311003000').score >= 79 && envOf('st-440311003000').score <= 85, `光明新湖(科学城) should sit in sweet-spot 79..85, got ${envOf('st-440311003000').score}`);
+  assert.ok(envOf('p-hongshan').score >= 77 && envOf('p-hongshan').score <= 82, `红山 should recover to 77..82 without duplicate viaduct penalty, got ${envOf('p-hongshan').score}`);
+  assert.ok(envOf('p-xilicenter').score >= 74 && envOf('p-xilicenter').score <= 79, `西丽中心 should score 74..79, got ${envOf('p-xilicenter').score}`);
+  assert.ok(envOf('p-lingzhi').score >= 73 && envOf('p-lingzhi').score <= 78, `灵芝·新安湖 should score 73..78, got ${envOf('p-lingzhi').score}`);
+  assert.ok(envOf('p-pingzhou').score >= 62 && envOf('p-pingzhou').score <= 67, `坪洲 should score 62..67, got ${envOf('p-pingzhou').score}`);
+  assert.ok(envOf('p-baishizhou').score >= 62 && envOf('p-baishizhou').score <= 67, `白石洲 should score 62..67, got ${envOf('p-baishizhou').score}`);
+  assert.ok(envOf('p-baimang').score >= 58 && envOf('p-baimang').score <= 64, `白芒·西丽北 must not get closed-reservoir/fake-low-density inflation (expected 58..64, got ${envOf('p-baimang').score})`);
+  for (const id of ['p-luozu', 'p-yingrenshi', 'p-guantian', 'p-shiyancenter']) {
+    const sc = envOf(id).score;
+    assert.ok(sc >= 51 && sc <= 58, `Industrial-village mixed plate ${id} should score 51..58 instead of 80+, got ${sc}`);
+  }
+  assert.ok(!envOf('p-baimang').pros.some(p => p.includes('西丽水库')), '白芒 must not cite restricted 西丽水库 as waterfront bonus');
+  assert.ok(!envOf('p-luozu').pros.some(p => p.includes('石岩水库')), '罗租 must not cite restricted 石岩水库 as waterfront bonus');
 });

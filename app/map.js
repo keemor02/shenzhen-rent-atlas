@@ -381,10 +381,25 @@
 
       const totalW = Math.max(headW, statusW);
       const totalH = headH + (statusH ? statusH + 1 : 0);
-      const bx = px - totalW / 2, by = py - totalH / 2;
+      let bx = px - totalW / 2, by = py - totalH / 2;
 
-      if (!active && !reserve(bx, by, totalW, totalH)) return '';
-      if (active) forceReserve(bx, by, totalW, totalH);
+      if (active) {
+        forceReserve(bx, by, totalW, totalH);
+      } else if (topRank >= 1 && topRank <= 3) {
+        const tries = [[0, 0], [0, -24], [0, 26], [52, -18], [-52, -18], [52, 22], [-52, 22], [0, -44], [0, 46]];
+        let placed = false;
+        for (const [ox, oy] of tries) {
+          if (reserve(bx + ox, by + oy, totalW, totalH)) {
+            bx += ox;
+            by += oy;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) return '';
+      } else if (!reserve(bx, by, totalW, totalH)) {
+        return '';
+      }
 
       const borderCol = active ? '#ffefaa' : isPrem ? '#f28f6e' : isOpp ? '#55e0b6' : visited ? '#7ef2c8' : 'rgba(136,184,174,0.38)';
       const headBg = active ? '#fff0ba' : row.eligible ? 'rgba(13, 30, 35, 0.88)' : 'rgba(22, 36, 40, 0.58)';
